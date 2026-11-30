@@ -1,18 +1,23 @@
 import { connectHost } from "@openchamber/sdk";
 import { applyHostReady } from "@openchamber/sdk/ui";
-import type { DisplaySelection, Snapshot } from "../core/types.ts";
+import type { DisplaySelection, SettingsEnvelope, Snapshot } from "../core/types.ts";
 import { visibleBalances } from "../core/normalize.ts";
 import { DEFAULT_SELECTION } from "../core/types.ts";
+import { isBridgeConnectionId } from "../core/bridge.ts";
+import { bridgeNeverReadMessage } from "../core/snapshot-merge.ts";
 import {
+  hasAuthenticationAttempt,
   isBalanceVisible,
+  isBridgeUnavailablePlaceholder,
+  isProviderAuthError,
+  isProviderDisplayable,
   isProviderVisible,
   isWindowVisible,
-  loadSelection,
+  orderedConnectionIds,
 } from "./preferences.ts";
 import { serviceCall } from "./host.ts";
 import { SnapshotController } from "./refresh.ts";
-import { renderEmpty } from "./view/empty.ts";
-import { escapeHtml } from "./view/html.ts";
+import { renderEmpty, renderPanelWarning } from "./view/empty.ts";
 import { renderProvider } from "./view/window.ts";
 
 const host = connectHost();
@@ -22,13 +27,74 @@ if (!root) throw new Error("Missing #root");
 
 let snapshot: Snapshot | null = null;
 let selection: DisplaySelection = { ...DEFAULT_SELECTION };
+let revision = 0;
+let settingsReady = false;
+let approvalRequired = false;
 let started = false;
 let disposed = false;
 let error = "";
 let controller: SnapshotController | null = null;
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
 let headerControl = false;
+let statusControlSupport = false;
+let publishedControls = "";
+let warningToast = "";
 let lastHeight = 0;
+const pendingCollapse = new Map<string, boolean>();
+let savingCollapse = false;
+
+const isCollapsed = (id: string): boolean =>
+  pendingCollapse.get(id) ?? selection.collapsedProviders?.includes(id) ?? false;
+
+const applySettings = (body: unknown): boolean => {
+  const envelope = body as Partial<SettingsEnvelope> | null;
+  if (envelope?.version !== 1 || !envelope.selection || typeof envelope.revision !== "number") {
+    return false;
+  }
+  // A poll started before a save can finish after it.
+  if (envelope.revision >= revision) {
+    selection = envelope.selection;
+    revision = envelope.revision;
+  }
+  return true;
+};
+
+const saveCollapse = async (): Promise<void> => {
+  if (savingCollapse) return;
+  savingCollapse = true;
+  try {
+    while (pendingCollapse.size > 0) {
+      const changes = Object.fromEntries(pendingCollapse);
+      let saved = false;
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const response = await call({
+            method: "PATCH",
+            path: "/settings",
+            body: { expectedRevision: revision, changes: { collapsedProviders: changes } },
+          });
+          if ((response.status !== 200 && response.status !== 409) || !applySettings(response.body)) break;
+          if (response.status === 200) {
+            saved = true;
+            break;
+          }
+        }
+      } catch {
+        // Restore the last saved state below if the service cannot be reached.
+      }
+      for (const [id, value] of Object.entries(changes)) {
+        // Leave a newer click queued if the user changed their mind during the write.
+        if (pendingCollapse.get(id) === value) pendingCollapse.delete(id);
+      }
+      render();
+      if (!saved && !disposed) {
+        void host.toast({ kind: "error", message: "Could not save which providers are collapsed." }).catch(() => undefined);
+      }
+    }
+  } finally {
+    savingCollapse = false;
+  }
+};
 
 const refreshIcon = `<svg class="lucide lucide-rotate-cw" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
   <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -67,11 +133,68 @@ const scheduleHeightReport = (): void => {
   else reportHeight();
 };
 
+const syncHeaderControls = async (details: string[]): Promise<void> => {
+  if (!statusControlSupport) return;
+  const controls = [
+    ...(details.length
+      ? [{ kind: "button" as const, id: "quota-error", label: "⚠" }]
+      : []),
+    { kind: "button" as const, id: "refresh", label: "↻" },
+  ];
+  const key = JSON.stringify(controls);
+  if (key === publishedControls) return;
+  publishedControls = key;
+  try {
+    await host.setStatusControls(controls);
+    if (!headerControl) {
+      headerControl = true;
+      render();
+    }
+  } catch {
+    statusControlSupport = false;
+    publishedControls = "";
+    if (headerControl) {
+      headerControl = false;
+      render();
+    }
+  }
+};
+
 const render = (): void => {
   if (disposed) return;
   const now = Date.now();
-  const visible = (snapshot?.providers ?? []).flatMap((provider) => {
+  const providers = snapshot?.providers ?? [];
+  const hasConfigured = providers.some(isProviderDisplayable);
+  const bridgeProviders = providers.filter((provider) => isBridgeConnectionId(provider.connectionId));
+  const hasAuthError = providers.some(isProviderAuthError);
+  const hasAttempt = bridgeProviders.some(hasAuthenticationAttempt);
+  const bridgeProblem = bridgeProviders.find(isBridgeUnavailablePlaceholder);
+  const panelDetails: string[] = [];
+  if (approvalRequired) {
+    panelDetails.push("Approval required. Approve Quota display in OpenChamber’s Extensions settings.");
+  } else {
+    if (error) panelDetails.push(error);
+    if (hasAuthError) {
+      panelDetails.push("A provider needs attention. Open Quota settings (sidebar → Pages) for details.");
+    }
+    if (bridgeProblem) {
+      panelDetails.push(bridgeProblem.error?.message === bridgeNeverReadMessage
+        ? bridgeNeverReadMessage
+        : "The OpenCode plugin is unavailable. Check that OpenCode is running, then refresh.");
+    }
+  }
+  const signInHint = !hasAuthError && !bridgeProblem && !hasAttempt && bridgeProviders.length > 0
+    ? renderEmpty(true, false, false)
+    : "";
+  const ordered = orderedConnectionIds(
+    (snapshot?.providers ?? []).map((provider) => provider.connectionId),
+    selection.providerOrder,
+  )
+    .map((id) => snapshot?.providers.find((provider) => provider.connectionId === id))
+    .filter((provider): provider is NonNullable<typeof provider> => provider !== undefined);
+  const visible = ordered.flatMap((provider) => {
     if (!isProviderVisible(selection, provider.connectionId)) return [];
+    if (!isProviderDisplayable(provider)) return [];
     const windows = provider.windows.filter((window) =>
       isWindowVisible(selection, provider.connectionId, window.id),
     );
@@ -88,19 +211,39 @@ const render = (): void => {
     return [{ ...provider, windows, balances }];
   });
 
-  const body = !snapshot
-    ? `<div class="quota-row quota-row-loading" role="status">Loading quota…</div>`
-    : visible.length
-      ? visible.map((provider) => renderProvider(provider, selection, now)).join("")
-      : renderEmpty((snapshot.providers.length ?? 0) > 0, visible.length > 0);
+  let body = "";
+  if (!approvalRequired) {
+    if (!snapshot || !settingsReady) {
+      if (!error) body = `<div class="quota-row quota-row-loading" role="status">Loading quota…</div>`;
+    } else if (visible.length) {
+      body = signInHint + visible.map((provider) =>
+        renderProvider(
+          provider,
+          selection,
+          now,
+          isCollapsed(provider.connectionId),
+          selection.collapsedQuota[provider.connectionId] ?? "least-remaining",
+        ),
+      ).join("");
+    } else if (!panelDetails.length) {
+      body = hasAttempt ? "" : signInHint || renderEmpty(providers.length > 0, false, hasConfigured);
+    }
+  }
 
-  const showUsed = selection.quotaDisplay === "used" &&
+  const showUsed = !approvalRequired && settingsReady && selection.quotaDisplay === "used" &&
     visible.some((provider) => provider.state === "ok" && (provider.windows.length > 0 || provider.caps.length > 0));
-  root.innerHTML = `${headerControl ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="Refresh quota" title="Refresh">${refreshIcon}</button>`}
-  ${error ? `<div class="quota-error" role="alert">${escapeHtml(error)}</div>` : ""}
+  warningToast = panelDetails.length
+    ? `Quota error: ${panelDetails.join(" ")}`.slice(0, 480)
+    : "";
+  void syncHeaderControls(panelDetails);
+  const focused = document.activeElement;
+  const warningId = focused?.matches(".quota-warning-trigger") ? focused.id : "";
+  root.innerHTML = `${headerControl || approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="reload" title="reload">${refreshIcon}</button>`}
+  ${headerControl ? "" : renderPanelWarning(panelDetails)}
   ${showUsed ? '<div class="quota-meta">Quota used</div>' : ""}
   ${body}`;
-  root.classList.toggle("body-refresh", !headerControl);
+  root.classList.toggle("body-refresh", !headerControl && !approvalRequired);
+  if (warningId) document.getElementById(warningId)?.focus({ preventScroll: true });
   scheduleHeightReport();
 };
 
@@ -110,12 +253,25 @@ if (typeof ResizeObserver === "function") {
 }
 
 host.onStatusControl((event) => {
-  if (event.id === "refresh") void controller?.refresh().then(render);
+  if (event.id === "quota-error") {
+    if (warningToast) void host.toast({ kind: "error", message: warningToast }).catch(() => undefined);
+    return;
+  }
+  if (event.id === "refresh" && !approvalRequired) void controller?.refresh().then(render);
 });
 
 root.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
-  if (target?.dataset.action !== "refresh") return;
+  if (!target) return;
+  if (target.dataset.action === "toggle-provider") {
+    const providerId = target.dataset.provider;
+    if (!providerId) return;
+    pendingCollapse.set(providerId, !isCollapsed(providerId));
+    render();
+    void saveCollapse();
+    return;
+  }
+  if (target.dataset.action !== "refresh") return;
   void (async () => {
     if (!controller) return;
     await controller.refresh();
@@ -137,28 +293,36 @@ host.onReady((context) => {
   started = true;
   void (async () => {
     try {
-      if (context.features?.statusControls) {
-        try {
-          await host.setStatusControls([{ kind: "button", id: "refresh", label: "↻" }]);
-          headerControl = true;
-        } catch {
-          headerControl = false;
-        }
-      }
-      selection = await loadSelection(host.storage);
+      statusControlSupport = context.features?.statusControls === true;
       if (disposed) return;
-      controller = new SnapshotController(call, (next) => {
-        snapshot = next;
-        scheduleReset(next);
-        void loadSelection(host.storage).then((latest) => {
-          selection = latest;
+      controller = new SnapshotController(
+        call,
+        (next) => {
+          error = "";
+          snapshot = next;
+          scheduleReset(next);
           render();
-        });
-      });
-      controller.start();
+        },
+        (envelope: SettingsEnvelope) => {
+          applySettings(envelope);
+          render();
+        },
+        undefined,
+        (required) => {
+          if (required === approvalRequired) return;
+          approvalRequired = required;
+          if (required) render();
+        },
+        () => {
+          error = "Could not load quota. Check that the quota service is running, then refresh.";
+          render();
+        },
+      );
+      await controller.start();
+      settingsReady = true;
       render();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : "The quota service is unavailable.";
+    } catch {
+      error = "The quota service is unavailable.";
       render();
     }
   })();

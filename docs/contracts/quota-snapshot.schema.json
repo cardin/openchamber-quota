@@ -46,8 +46,8 @@
         },
         "kind": {
           "enum": [
-            "custom",
             "codex",
+            "exa",
             "opencode-go",
             "openrouter",
             "tavily",

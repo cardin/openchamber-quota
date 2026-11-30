@@ -2,48 +2,38 @@
 
 ## Automated layers
 
-- **Unit** (`tests/unit/`): normalization, benchmark and reset formatting, renderer states, caps/balances, preferences, scheduler, refresh cleanup, secrets, accessibility, provider adapters, settings markup.
-- **Contract** (`tests/contract/`): service auth, routes, connection rules, snapshot and custom-provider schemas, provider coverage.
-- **Integration** (`tests/integration/`): section rendering, selection persistence, and caps/balances with fixtures.
-- **Accessibility** (`tests/a11y/accessibility.pw.ts`): Playwright contrast and tab-order checks in light and dark fixture themes. Run with `bun run test:a11y`; it uses Chrome by default (`PW_CHANNEL` overrides).
-- **Build checks**: `bun run typecheck`, `bun test`, `bun run build`, and `openchamber-guest-check .`.
+- **Unit** (`tests/unit/`): normalization, benchmark/reset formatting, historical and unconfigured rendering, caps/balances, preferences and first-success reconciliation, plugin scheduling, refresh cleanup, plugin HTTP/credentials/errors/loop/lock takeover, bridge service/descriptor, snapshot merge, secrets, accessibility helpers, provider adapters, provider status and settings markup, and release version selection.
+- **Contract** (`tests/contract/`): service auth, bridge auth isolation and complete-result validation, settings concurrency/persistence, all-provider refresh, and snapshot/provider/plugin coverage. The custom-provider schema, store and connection CRUD tests were removed with the path ([ADR-025](ADR.md#adr-025-retire-custom-provider-support)).
+- **Integration** (`tests/integration/`): six-source rendering, shared pre-data choices, selection persistence, historical, caps/balances and outage recovery with fixtures.
+- **Accessibility** (`tests/a11y/*.pw.ts`): Playwright contrast, tab order, shared controls, collapse persistence, two-client settings sync and transient settings recovery. Run `bun run test:a11y`; Chrome is the default (`PW_CHANNEL` overrides).
+- **Release**: `.github/workflows/release.yml` is actionlint-clean; `tests/unit/release-version.test.ts` covers conventional bump selection and the pre-1.0 rules.
+- **Build checks**: `bun run typecheck`, `bun test`, `bun run build`, `openchamber-guest-check .`.
 
-Rechecked on 2026-11-25 at `7d4757d`: typecheck, 107 Bun tests, 4 Playwright accessibility tests, and all three bundles passed. Manifest entry files exist, and the bundled service passed authenticated health, unauthenticated rejection, and empty snapshot requests on loopback.
+**Current evidence (2026-11-30):** typecheck, actionlint, 227 Bun tests, 10 Playwright checks and four bundles passed. The custom-provider removal reduced the Bun suite by the deleted adapter, credential-store, service-scheduler and connection-CRUD tests ([ADR-025](ADR.md#adr-025-retire-custom-provider-support)). The guest check was not rerun after this removal because the command is not available in this environment; it last passed before the change. Browser fixtures cover the full-width settings layout, no Usage card, provider status details, approval refusal, collapse persistence, header error/warning ordering, two-client settings and stale waiting visibility. Unit fixtures cover the current Zen per-model usage shape, the retired budget endpoint and Exa warning severity. The built plugin loads from a folder with no installed packages, imports only runtime built-ins, and standalone OpenCode 2.4.2 published autonomous and solicited six-provider cycles without credentials. A loopback smoke verified descriptor publish/cleanup, token-group isolation, all-provider admission, complete six-entry acknowledgement, settings revision and `/quota` absence. A live adapter check against the current Zen account returned a fresh request count.
+
+Live checks confirmed managed plugin delivery and coordinator behavior, a complete six-provider cycle, OpenAI, Zen, Tavily, and remote OpenCode over WSL SSH. Zen refresh after restart was verified on 2026-11-30. Exa team credits and the live two-client session were skipped by the owner; coordinator upgrade, package approval/recovery and outage/historical checks were removed by owner decision. Windows uses the inherited per-user profile ACL; the descriptor holds only a per-start bridge token, not provider credentials.
 
 ## Requirement coverage
 
 | Requirement | Primary checks | Status |
 | --- | --- | --- |
-| REQ 1 / SC-001, SC-002 | `tests/unit/display.test.ts`, `normalize.test.ts`, `tests/integration/us1.test.ts` | Pass |
-| REQ 1 / SC-006 | `tests/unit/display.test.ts`, `style.test.ts` | Pass |
-| REQ 1 / SC-007 | `tests/unit/refresh.test.ts`, `scheduler.test.ts`; host collapse/refresh check | Pass |
-| REQ 1 / SC-009 | `tests/unit/caps-balances.test.ts`, `display.test.ts` | Pass |
-| REQ 1 / SC-010 | `tests/unit/normalize.test.ts`; host preferences check | Pass |
-| REQ 1 / SC-011 | `tests/unit/display.test.ts`, `preferences.test.ts`, `settings-view.test.ts` | Pass |
-| REQ 2 / SC-004 | `tests/contract/coverage.test.ts`, `tests/unit/providers.test.ts`; live checks | Adapters cover the full set. Live API-key checks passed for Tavily, OpenRouter, and OpenCode Go; Codex, Zen, and Custom setup is deferred by ADR-007/008 and their live checks are outstanding. |
-| REQ 3 / FR-001 | Manifest check and isolated host mount/collapse | Pass |
-| REQ 4 / SC-003, SC-008 | `tests/unit/preferences.test.ts`, `tests/integration/us2.test.ts`, `empty.test.ts`; host preferences check | Pass |
-| REQ 5 / SC-005 | `tests/contract/connections.test.ts`, `tests/unit/credentials.test.ts`, `providers.test.ts` | Adapter, schema, and existing connections retained; setup hidden by ADR-007 |
+| REQ 1 | `tests/unit/display.test.ts`, `normalize.test.ts`, `style.test.ts`, `caps-balances.test.ts`; `tests/integration/us3.test.ts`; `tests/a11y/accessibility.pw.ts` | Pass with fixtures; live outage/historical check waived by owner. Host themes/zoom remain unverified. |
+| REQ 2 | `tests/contract/coverage.test.ts`, `plugin-bridge.test.ts`; `tests/unit/plugin-*.test.ts`, `bridge-service.test.ts`, `providers.test.ts`, `secrets.test.ts`; `tests/integration/us1.test.ts`; `tests/a11y/settings-sync.pw.ts` | Pass with fixtures. Live managed load, six-provider cycle, OpenAI, Zen, Tavily, Zen restart and remote topology passed; Exa credits and live two-client were skipped; approval/outage checks were removed. |
+| REQ 3 | Manifest check, isolated host mount/collapse, `tests/a11y/accessibility.pw.ts`, `tests/a11y/collapse-persistence.pw.ts` | Pass with fixtures; header controls remain glyph-labelled under the host API limitation. |
+| REQ 4 | `tests/unit/preferences.test.ts`, `settings-view.test.ts`, `display.test.ts`; `tests/integration/us2.test.ts`; `tests/contract/settings.test.ts`; `tests/a11y/collapse-persistence.pw.ts`, `settings-sync.pw.ts` | Pass with fixtures; live two-client verification skipped by owner. |
 
-The Go adapter regression test checks that a missing Console 5h reset is recovered from the Go usage API without rounding the valid Console weekly or monthly meters. This fallback was checked with fixtures, not a live Go key.
+The Go adapter regression test verifies that a missing Console 5h reset is recovered from the Go usage API without changing valid Console weekly or monthly meters; live verification on 2026-11-25 confirmed the fallback.
 
 ## Manual verification
 
-The 2026-11-24 OpenChamber 2.8.0 baseline passed the guest package check and the host round-trip. Host fixtures checked missing and expired windows, isolated provider errors, mount/manual/periodic/reset refresh, and no refresh while collapsed. Preference and quota checks covered session switch, restart, instance isolation, caps and balances, and secret-free snapshots. The 0.2.x checks covered Remaining/Used, removal of the TLS setting, the key visibility eye, and hidden unverified providers. Live checks passed for the three setup options listed in the [README](../README.md#supported-providers); the user confirmed the full quickstart and session switch.
+The 2026-11-24 OpenChamber 2.8.0 baseline passed the guest package check and host round-trip. Host fixtures covered missing/expired windows, isolated provider errors, mount/manual/periodic/reset refresh, no refresh while collapsed, session switching, restart, caps/balances and secret-free snapshots. The 0.2.x checks covered Remaining/Used, removal of the TLS setting, the key visibility eye and hidden unverified providers. Live checks passed for the three README setup options, including the Go missing-5h fallback; the user confirmed the quickstart and session switch.
 
-To repeat the smoke check, follow [install](../README.md#install) and [configuration](../README.md#configure). Confirm that Quotas is in Work Status and the settings page is under Pages. Test connections, refresh and collapse/reopen, verify settings persist after restarting, and check that a separate data directory has no shared connections or selections. Use fixtures for malformed windows and whole-provider failures.
+## Accessibility
 
-## Accessibility checks
+Playwright uses the real section/settings CSS with light and dark host tokens. It checks contrast (4.5:1 text, 3:1 bars), the even-use marker, settings-only auth details, the provider-header hit area, shared display controls, row-level warning tooltips on hover/keyboard focus, and the header `⚠` control with click details at 320px.
 
-`bun run test:a11y` runs Playwright against a generated page using the real section/settings CSS and light/dark host tokens. It asserts:
-
-- text contrast at least 4.5:1 and bar-fill contrast at least 3:1 in both themes;
-- warning, danger, and default bars with the benchmark marker;
-- settings tab order Provider → Label → Key → eye toggle → Add provider;
-- Custom, Codex, and Zen are absent from the add-provider list.
-
-Live host checks on 2026-11-24 measured settings text **4.95:1 / 5.99:1**, status text **5.27:1 / 6.68:1**, bar fill vs track **4.18:1 / 5.55:1**, and fill vs panel **4.89:1 / 6.46:1** (light/dark). Other host themes and higher zoom levels are not covered.
+Live host measurements on 2026-11-24: settings text **4.95:1 / 5.99:1**, status text **5.27:1 / 6.68:1**, bar fill vs track **4.18:1 / 5.55:1**, fill vs panel **4.89:1 / 6.46:1** (light/dark). Other host themes and higher zoom levels are not covered.
 
 ## Known gaps
 
-See [outstanding work](outstanding.md) for deferred providers and remaining verification.
+No outstanding live acceptance checks. The owner waived package approval/recovery, outage/historical, Exa team-credit and live two-client checks; coordinator upgrade is not required. Managed delivery, six-provider reads, OpenAI, Zen, Zen restart, Tavily and remote topology are verified. Host themes and higher zoom levels remain unverified.

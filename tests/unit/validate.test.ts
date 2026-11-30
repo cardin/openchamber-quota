@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { assertAdapterResult } from "../../src/providers/validate.ts";
-import { customPayload, RESET } from "../fixtures/provider.ts";
+import { RESET } from "../fixtures/provider.ts";
 
 describe("adapter result validation", () => {
   test("accepts a valid result and a window error", () => {
-    expect(() => assertAdapterResult(customPayload)).not.toThrow();
+    expect(() =>
+      assertAdapterResult({
+        windows: [
+          { id: "daily", label: "Daily", remainingPercent: 25, resetAt: RESET },
+        ],
+        caps: [{ id: "monthly", label: "Monthly", used: 12.5, limit: 50, unit: "USD" }],
+        balances: [{ id: "credit", label: "Credit", value: 25, unit: "USD" }],
+      }),
+    ).not.toThrow();
     expect(() =>
       assertAdapterResult({
         windows: [

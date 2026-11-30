@@ -1,234 +1,251 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  BRIDGE_PROVIDERS,
+  isBridgeConnectionId,
+} from "../core/bridge.ts";
+import { serverIdFor } from "../core/bridge-path.ts";
+import {
+  bridgeUnavailableMessage,
+  isStaleSample,
+  markBridgePending,
+  markBridgeUnavailable,
+  mergeBridgeResult,
+  notConfiguredEntry,
+} from "../core/snapshot-merge.ts";
 import type {
-  Connection,
+  BridgeSnapshot,
+  BridgeState,
   ProviderSnapshot,
-  QuotaError,
   Snapshot,
-  StoredConnection,
 } from "../core/types.ts";
-import { ADAPTERS } from "../providers/index.ts";
-import { assertAdapterResult } from "../providers/validate.ts";
-import type { AdapterContext } from "../providers/types.ts";
-import { HttpError, requestJson } from "./http.ts";
-import type { CredentialStore } from "./credentials.ts";
-import type { Scheduler } from "./scheduler.ts";
+import type { SettingsService } from "./settings.ts";
+import { BridgeService } from "./bridge.ts";
 import { validateSnapshot } from "./snapshot-schema.ts";
 
 type Deps = {
-  store: CredentialStore;
-  scheduler: Scheduler;
   dataDir: string;
   now?: () => number;
-  codexHome?: string;
-  requestJson?: typeof requestJson;
+  bridge?: BridgeService;
+  settings?: SettingsService;
 };
 
-const emptyProvider = (connection: Connection): ProviderSnapshot => ({
-  connectionId: connection.id,
-  kind: connection.kind,
-  label: connection.label,
-  state: "loading",
-  windows: [],
-  caps: [],
-  balances: [],
-  refreshing: true,
-});
-
-const toQuotaError = (error: unknown): QuotaError => {
-  if (error instanceof HttpError) {
-    return {
-      code: error.code,
-      message: error.message,
-      ...(error.retryAt ? { retryAt: error.retryAt } : {}),
-    };
-  }
-  return { code: "provider_error", message: "The provider request failed." };
+type CacheFile = Snapshot & {
+  bridgeConnected?: boolean;
+  bridgePublication?: number;
+  lastSuccess?: Record<string, ProviderSnapshot>;
 };
 
 export class SnapshotService {
   private readonly providers = new Map<string, ProviderSnapshot>();
-  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly lastSuccess = new Map<string, ProviderSnapshot>();
   private generatedAt = new Date(0).toISOString();
   private readonly now: () => number;
+  private readonly bridge: BridgeService;
+  private bridgeConnected = false;
+  private cacheWrites = Promise.resolve();
 
   constructor(private readonly deps: Deps) {
     this.now = deps.now ?? Date.now;
+    this.bridge =
+      deps.bridge ??
+      new BridgeService({ serverId: serverIdFor(deps.dataDir), now: this.now });
   }
 
   async loadCache(): Promise<void> {
     try {
-      const { scheduler, ...cached } = JSON.parse(
+      const cached = JSON.parse(
         await readFile(path.join(this.deps.dataDir, "cache.json"), "utf8"),
-      ) as Snapshot & { scheduler?: ReturnType<Scheduler["exportState"]> };
-      if (!validateSnapshot(cached)) return;
+      ) as CacheFile;
+      const providers = Array.isArray(cached.providers)
+        ? cached.providers.filter(
+            (provider) => provider && isBridgeConnectionId(provider.connectionId),
+          )
+        : [];
+      if (
+        !validateSnapshot({
+          version: cached.version,
+          generatedAt: cached.generatedAt,
+          providers,
+        })
+      ) {
+        return;
+      }
       this.generatedAt = cached.generatedAt;
-      for (const provider of cached.providers) this.providers.set(provider.connectionId, provider);
-      this.deps.scheduler.importState(scheduler);
+      this.bridgeConnected = cached.bridgeConnected === true ||
+        Object.keys(cached.lastSuccess ?? {}).some(isBridgeConnectionId) ||
+        providers.some((provider) => provider.fetchedAt);
+      this.bridge.restorePublication(cached.bridgePublication);
+      const success = (provider: ProviderSnapshot): ProviderSnapshot => ({
+        ...structuredClone(provider),
+        error: undefined,
+      });
+      for (const [id, provider] of Object.entries(cached.lastSuccess ?? {})) {
+        if (!isBridgeConnectionId(id)) continue;
+        this.lastSuccess.set(id, success(provider));
+      }
+      for (const provider of providers) {
+        // Until this process receives a bridge result, a restored sample is
+        // historical rather than a current reading.
+        this.providers.set(
+          provider.connectionId,
+          provider.state === "ok" && provider.fetchedAt
+            ? {
+                ...provider,
+                error: { code: "provider_error", message: bridgeUnavailableMessage },
+              }
+            : provider,
+        );
+        if (!cached.lastSuccess && provider.state === "ok" && provider.fetchedAt) {
+          this.lastSuccess.set(provider.connectionId, success(provider));
+        }
+      }
+      this.ensureBridgeProviders();
     } catch {
       // No cache is fine.
     }
   }
 
-  private context(): AdapterContext {
-    return {
-      now: this.now,
-      requestJson: this.deps.requestJson ?? requestJson,
-      dataDir: this.deps.dataDir,
-      codexHome: this.deps.codexHome,
-    };
+  private ensureBridgeProviders(): void {
+    for (const row of BRIDGE_PROVIDERS) {
+      if (this.providers.has(row.connectionId)) continue;
+      const success = this.lastSuccess.get(row.connectionId);
+      this.providers.set(
+        row.connectionId,
+        success ? structuredClone(success) : notConfiguredEntry(row),
+      );
+    }
   }
 
-  private snapshotFor(connection: Connection): ProviderSnapshot {
-    const current = this.providers.get(connection.id);
-    if (current) {
-      current.kind = connection.kind;
-      current.label = connection.label;
-      return current;
-    }
-    const created = emptyProvider(connection);
-    this.providers.set(connection.id, created);
-    this.startRefresh(connection.id);
-    return created;
+  bridgeProviders(): ProviderSnapshot[] {
+    this.ensureBridgeProviders();
+    return BRIDGE_PROVIDERS.map((row) =>
+      structuredClone(this.providers.get(row.connectionId)!),
+    );
   }
 
   getSnapshot(): Snapshot {
-    const connections = this.deps.store.list();
-    const ids = new Set(connections.map((connection) => connection.id));
-    for (const id of this.providers.keys()) {
-      if (!ids.has(id)) {
-        this.providers.delete(id);
-        this.clearRetry(id);
-      }
+    this.ensureBridgeProviders();
+    if (this.bridge.isExpired()) {
+      this.markUnavailable(bridgeUnavailableMessage);
     }
+    const pending = this.bridge.pending();
+    const providers = BRIDGE_PROVIDERS.map((row) => {
+      const entry = this.providers.get(row.connectionId)!;
+      const current = entry.refreshing === pending ? entry : { ...entry, refreshing: pending };
+      if (current.state === "ok" && !current.error && isStaleSample(current, this.now())) {
+        return {
+          ...current,
+          error: {
+            code: "provider_error" as const,
+            message: "The last reading is more than ten minutes old.",
+          },
+        };
+      }
+      return current;
+    });
     return {
       version: 1,
       generatedAt: this.generatedAt,
-      providers: connections.map((connection) => this.snapshotFor(connection)),
+      providers,
     };
   }
 
-  isRefreshing(connectionId?: string): boolean {
-    if (connectionId) return this.deps.scheduler.isRefreshing(connectionId);
-    return this.deps.store.list().some((connection) =>
-      this.deps.scheduler.isRefreshing(connection.id),
+  async refreshAll(): Promise<{ requestId: string; deadlineAt: number }> {
+    const request = this.bridge.admit();
+    if (this.bridge.isExpired()) this.markUnavailable(bridgeUnavailableMessage);
+    this.markPending(true);
+    return request;
+  }
+
+  private markPending(pending: boolean): void {
+    const state = {
+      current: Object.fromEntries(this.providers),
+      lastSuccess: Object.fromEntries(this.lastSuccess),
+    };
+    const merged = markBridgePending(state, pending);
+    for (const row of BRIDGE_PROVIDERS) {
+      const entry = merged.current[row.connectionId];
+      if (entry) this.providers.set(row.connectionId, entry);
+    }
+  }
+
+  private markUnavailable(message: string): void {
+    const state = markBridgeUnavailable(
+      {
+        current: Object.fromEntries(this.providers),
+        lastSuccess: Object.fromEntries(this.lastSuccess),
+      },
+      this.now(),
+      message,
+      this.bridgeConnected,
     );
-  }
-
-  startRefresh(connectionId?: string): void {
-    void this.refresh(connectionId).catch(() => undefined);
-  }
-
-  async refresh(connectionId?: string): Promise<Snapshot> {
-    const entries = connectionId
-      ? this.deps.store.get(connectionId)
-        ? [this.deps.store.get(connectionId)!]
-        : []
-      : this.deps.store.entries();
-    await Promise.all(entries.map((entry) => this.refreshOne(entry)));
+    for (const row of BRIDGE_PROVIDERS) {
+      const entry = state.current[row.connectionId];
+      if (entry) this.providers.set(row.connectionId, entry);
+    }
     this.generatedAt = new Date(this.now()).toISOString();
-    await this.saveCache();
-    return this.getSnapshot();
   }
 
-  async refreshOne(entry: StoredConnection): Promise<void> {
-    const provider = this.snapshotFor(entry);
-    const adapter = ADAPTERS[entry.kind];
-    if (!adapter) {
-      provider.state = "error";
-      provider.error = { code: "provider_error", message: "Unsupported provider." };
-      provider.refreshing = false;
-      return;
-    }
-
-    const now = this.now();
-    if (!this.deps.scheduler.begin(entry.id, adapter.minIntervalMs, now)) {
-      provider.refreshing = this.deps.scheduler.isRefreshing(entry.id);
-      if (!provider.refreshing) this.scheduleRetry(entry, adapter.minIntervalMs);
-      return;
-    }
-    this.clearRetry(entry.id);
-
-    provider.refreshing = true;
-    try {
-      const result = await adapter.fetch(entry, this.context());
-      assertAdapterResult(result);
-      provider.state = "ok";
-      provider.windows = result.windows;
-      provider.caps = result.caps;
-      provider.balances = result.balances;
-      provider.fetchedAt = new Date(now).toISOString();
-      provider.error = undefined;
-      this.deps.scheduler.finish(entry.id);
-    } catch (error) {
-      const quotaError = toQuotaError(error);
-      provider.state = "error";
-      provider.windows = [];
-      provider.caps = [];
-      provider.balances = [];
-      provider.error = quotaError;
-      const retryAt = quotaError.retryAt ? Date.parse(quotaError.retryAt) : undefined;
-      this.deps.scheduler.finish(entry.id, retryAt);
-    } finally {
-      provider.refreshing = false;
-    }
-  }
-
-  private scheduleRetry(entry: StoredConnection, minIntervalMs: number): void {
-    if (this.retryTimers.has(entry.id)) return;
-    const now = this.now();
-    const at = this.deps.scheduler.nextAllowedAt(entry.id, minIntervalMs, now);
-    const delay = Math.max(500, at - now + 250);
-    if (delay > 24 * 60 * 60 * 1000) return;
-    const timer = setTimeout(() => {
-      this.retryTimers.delete(entry.id);
-      void this.refresh(entry.id).catch(() => undefined);
-    }, delay);
-    timer.unref?.();
-    this.retryTimers.set(entry.id, timer);
-  }
-
-  private clearRetry(id: string): void {
-    const timer = this.retryTimers.get(id);
-    if (!timer) return;
-    clearTimeout(timer);
-    this.retryTimers.delete(id);
-  }
-
-  async testConnection(id: string): Promise<{ ok: boolean; error?: QuotaError }> {
-    const entry = this.deps.store.get(id);
-    if (!entry) return { ok: false, error: { code: "not_configured", message: "No connection." } };
-    const adapter = ADAPTERS[entry.kind];
-    if (!adapter) return { ok: false, error: { code: "provider_error", message: "Unsupported provider." } };
-    try {
-      assertAdapterResult(await adapter.fetch(entry, this.context()));
-      await this.deps.store.setTestResult(id, "ok");
-      return { ok: true };
-    } catch (error) {
-      const quotaError = toQuotaError(error);
-      const result =
-        quotaError.code === "auth"
-          ? "auth"
-          : quotaError.code === "network" || quotaError.code === "timeout"
-            ? "network"
-            : quotaError.code === "bad_response"
-              ? "bad_response"
-              : "provider_error";
-      await this.deps.store.setTestResult(id, result);
-      return { ok: false, error: quotaError };
-    }
-  }
-
-  private async saveCache(): Promise<void> {
-    await mkdir(this.deps.dataDir, { recursive: true });
-    const file = path.join(this.deps.dataDir, "cache.json");
-    const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(
-      temp,
-      JSON.stringify({ ...this.getSnapshot(), scheduler: this.deps.scheduler.exportState() }, null, 2),
-      { mode: 0o600 },
+  async acceptBridge(snapshot: BridgeSnapshot): Promise<void> {
+    this.bridgeConnected = true;
+    const merged = mergeBridgeResult(
+      {
+        current: Object.fromEntries(this.providers),
+        lastSuccess: Object.fromEntries(this.lastSuccess),
+      },
+      snapshot.providers,
+      this.now(),
     );
-    await rename(temp, file);
+    for (const row of BRIDGE_PROVIDERS) {
+      const entry = merged.current[row.connectionId];
+      if (entry) {
+        entry.refreshing = false;
+        this.providers.set(row.connectionId, entry);
+      }
+      const success = merged.lastSuccess[row.connectionId];
+      if (success) this.lastSuccess.set(row.connectionId, success);
+      else this.lastSuccess.delete(row.connectionId);
+    }
+    this.generatedAt = new Date(this.now()).toISOString();
+    await this.deps.settings?.reconcile(this.bridgeProviders());
+    await this.saveCache();
+  }
+
+  async acceptBridgeInput(
+    input: unknown,
+  ): Promise<{ ok: true; requestId: string | null } | { ok: false; status: number; message: string }> {
+    const accepted = this.bridge.accept(input);
+    if (this.bridge.isExpired()) this.markUnavailable(bridgeUnavailableMessage);
+    if (!accepted.ok) return accepted;
+    await this.acceptBridge(accepted.snapshot);
+    return { ok: true, requestId: accepted.snapshot.requestId };
+  }
+
+  async bridgeState(): Promise<BridgeState> {
+    if (this.bridge.isExpired()) {
+      this.markUnavailable(bridgeUnavailableMessage);
+      await this.saveCache();
+    }
+    return this.bridge.state();
+  }
+
+  private saveCache(): Promise<void> {
+    const write = async () => {
+      await mkdir(this.deps.dataDir, { recursive: true });
+      const file = path.join(this.deps.dataDir, "cache.json");
+      const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      const payload = {
+        ...this.getSnapshot(),
+        bridgeConnected: this.bridgeConnected,
+        bridgePublication: this.bridge.lastPublication(),
+        lastSuccess: Object.fromEntries(this.lastSuccess),
+      };
+      await writeFile(temp, JSON.stringify(payload, null, 2), { mode: 0o600 });
+      await rename(temp, file);
+    };
+    this.cacheWrites = this.cacheWrites.then(write, write);
+    return this.cacheWrites;
   }
 }

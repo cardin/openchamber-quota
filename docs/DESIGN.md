@@ -2,44 +2,34 @@
 
 ## Surface
 
-The extension adds a **Quotas** status section to OpenChamber's Work Status panel. The section is display-only: it renders the snapshot plus a refresh control and stores only display preferences. Configuration lives in a separate **Quota settings** page under the sidebar's **Pages** entry. No OpenChamber source or credential store is used.
+Quotas is a separate Session/Work Status section; Quota settings is a Pages page. The extension adds no item to the built-in Usage area. Both are server-rendered iframes using shared CSS tokens with no component framework ([ADR-016](ADR.md#adr-016-keep-the-settings-ui-framework-free)). The provider header swaps its logo for a hover/focus chevron, keeps the logo-to-name span clickable, and leaves a collapsed summary on the provider row. The panel lists only attempted providers without authentication errors; Quota settings shows an attempted-provider status table and omits providers that were never configured ([ADR-017](ADR.md#adr-017-hide-unauthenticated-providers-and-report-problems-in-settings)). Error-level panel conditions appear as a `⚠` status control beside the Quotas header when the host supports status controls; clicking it shows the details in a toast. Warning-level conditions stay in provider rows/settings and do not trigger that control. Row-level warnings keep hover/focus tooltips, with an in-panel warning fallback when header controls are unavailable. The host lacks a separate icon/accessible-label field, so header glyphs remain the visible and accessible label.
 
-The manifest contributes `statusSection`, `page`, and a host-runtime `service`. The manifest minimum is OpenChamber 2.7.3; the [install instructions](../README.md#install) use the verified 2.8.0 baseline. Web and desktop load the extension; VS Code does not.
+## Implemented baseline
 
-## Components
+`src/section/` renders secret-free snapshots and polls snapshot/settings every five seconds; it refreshes on mount, manual action and reset. `src/settings/` edits revisioned server-shared settings. `src/service/` caches snapshots, publishes the bridge descriptor, admits all-provider cycles and merges complete results. `src/opencode-plugin/` resolves only the six OpenCode credentials, schedules each provider once, fetches inside OpenCode and posts secret-free complete results over the bridge.
 
-- **Status section** (`src/section/`): the host mounts it only while Work Status is visible and Quotas is expanded. It renders providers, windows, caps, and balances, polls the snapshot every five seconds for countdowns, and requests a refresh on mount, every 60 seconds, manually, and at reset. The manual control is in the header when supported, with a body fallback. Timers stop when the frame unloads.
-- **Settings page** (`src/settings/`): creates, tests, edits, and removes the currently offered provider connections; exposes display selection, Remaining/Used mode, danger cutoff, reset-time format, and usage balances. Codex, Zen, and custom setup are hidden but existing connections remain editable. The key field is masked by default and has an in-field show/hide eye.
-- **Local service** (`src/service/`): a loopback HTTP service started by OpenChamber. It validates the host token, owns credentials, fetches provider APIs through adapters, coalesces refreshes, caches the last snapshot, and returns a secret-free snapshot.
-- **Normalization** (`src/core/`): clamps percentages, computes the even-use benchmark, formats reset times, and keeps caps and balances distinct from resetting windows.
+The self-contained plugin bundle uses runtime built-ins only. Standalone OpenCode 2.4.2 loaded it and published six-provider cycles without credentials. Managed delivery, a complete live cycle, OpenAI, Zen, Tavily and remote OpenCode are verified; Exa credit verification was skipped by the owner. Credential events share the scheduler; the provider-set lock and loopback guard serialize coordinator takeover ([ADR-018](ADR.md#adr-018-make-the-plugin-coordinator-lock-provider-set-aware), [ADR-019](ADR.md#adr-019-serialize-quota-coordinator-takeover)).
 
-## Data flow
+## Acquisition and scheduling
 
-`status section → host.serviceRequest → local service → provider HTTPS API`
+An OpenCode plugin reads OpenRouter, Go, Zen, OpenAI, Tavily and Exa credentials inside OpenCode and sends complete six-provider readings to the service. Package approval covers the service and plugin together. The service stores no provider keys or custom endpoints ([ADR-025](ADR.md#adr-025-retire-custom-provider-support)).
 
-Display preferences use instance-scoped `host.storage`. Credentials and the snapshot cache stay in `OPENCHAMBER_SERVICE_DATA_DIR`. Snapshots contain no raw upstream bodies, endpoints, account IDs, or secrets. The separate connection metadata response includes a custom endpoint so the settings page can edit it, but no keys or account IDs.
+All refreshes cover all sources. One per-provider scheduler handles every trigger: five-minute polls align to the earliest provider due time; manual/event refreshes keep a 30-second floor and honor `Retry-After`; failures back off from one to fifteen minutes. Cached/error cycles still acknowledge their request. Discovery, fetch and publication budgets are defined in [interfaces](INTERFACES.md) and [ADR-012](ADR.md#adr-012-refresh-all-providers-through-bounded-cache-aware-cycles).
 
-## Refresh and failure states
+Quotas works independently of Usage visibility. Last-success samples keep their age and an out-of-date notice through plugin outages and service restarts. A cached provider waiting for its next scheduled attempt remains visible as stale; only a never-read waiting placeholder is hidden. Expired windows stay historical: no invented reset, live even-use marker or endless refreshing message.
 
-One refresh per provider may run at a time. Minimum intervals are five minutes by default and ten minutes for Tavily; `Retry-After` and `retryAt` delay retries. The section keeps unexpired bars during a refresh, shows loading for a first fetch or an expired window, replaces a single malformed window with a window error, and replaces a failed provider with one provider-level error while other providers stay visible. No configured providers, everything hidden by selection, and a successful provider response with no quota data have distinct messages.
 
-For resetting windows, danger takes precedence below the shared remaining-quota cutoff (10% by default). Otherwise, warning applies below a known even-use benchmark; the bar uses its default colour in other cases. Remaining and Used show the same data on opposite scales without changing the warning state.
+## Settings and discovery
 
-## Provider adapters
+`display.json` in the service data directory is authoritative for clients of that server. Clients submit revisioned field changes and retry conflicts without overwriting unrelated fields; old host.storage keys are neither read nor deleted. Provider encounter and first successful window initialization are separate, preserving explicit hides and empty window lists made before quota arrives. Defaults reconcile once on the server.
 
-| Kind | Source | Normalization |
-| --- | --- | --- |
-| Custom | User-supplied HTTPS endpoint | `openchamber-quota-v1` windows, caps, and balances; no mapping UI. Setup is hidden until a live endpoint can be verified. |
-| Tavily | `GET https://api.tavily.com/usage` | Plan, key, and PAYG limits as monthly windows reset at 00:00 UTC on the first; PAYG without a limit becomes a balance; key usage without a limit is hidden |
-| OpenRouter | `GET https://openrouter.ai/api/v1/key` | Limited key becomes a window; unlimited key becomes a spend balance |
-| OpenCode Go | Console `/console/api/go/status`, falling back per window to [Go usage](https://opencode.ai/docs/console/go) (`/zen/go/v1/usage`) | Prefer precise Console used/limit meters. Use whole-percent Go usage for missing or incomplete Console meters, including a 5h meter with no reset before the window starts. |
-| OpenCode Zen | Console usage and budget endpoints | Request counts and spend budgets; an unaccepted key is an auth error. Setup hidden; unverified: the reference implementation uses a Console OAuth token and different billing routes |
-| Codex | `GET https://chatgpt.com/backend-api/wham/usage` | Imports the Codex CLI login; primary/secondary windows and credits; no OAuth flow. Setup hidden pending live verification |
+Provider order, collapse state and the collapsed-summary choice are independent settings. Quota settings stacks Providers and Display; readings stay in Quotas and healthy status rows leave Details blank. Servers have separate data and `<serverId>.json` discovery entries with ownership-checked cleanup and explicit binding (or a sole verified endpoint). One cache, snapshot and refresh cycle are shared by every UI window of a server; a server-bound lock admits one plugin coordinator.
 
-## Trust and storage
+Old development formats need no migration. Supported settings and cache persist, there is no automatic wipe, and OpenCode logins are untouched ([ADR-013](ADR.md#adr-013-no-pre-release-migration-obligation-or-automatic-wipe)).
 
-All provider requests are HTTPS-only, reject redirects, and use the runtime trust store. Custom CA bundles are not supported. Connections are written atomically to `connections.json` with `0600` on POSIX. On Windows the mode is ignored and the file inherits the OpenChamber data directory ACL; the service does not set an explicit DACL. The file is not encrypted in this release. The cache holds the last normalized snapshot and is ignored when it fails schema validation.
 
-## Boundaries and gaps
+## Providers and trust
 
-The plugin duplicates provider reads that OpenChamber renders from its own quota readers; the host does not expose those values to a guest. See [verification and coverage](TESTPLAN.md) and [outstanding work](outstanding.md).
+Adapters normalize OpenRouter key/OAuth usage, Go Console meters with usage fallback, Zen per-model usage totals with optional budget caps, OpenAI ChatGPT usage, Tavily limits and Exa team credits. Exa’s normal-search-key limitation is shown as a warning in Quota settings, but it is not an authentication failure or an error indicator in Quotas. Resetting windows use actual resets; caps have no invented reset; balances have no bar. OpenAI and Zen credentials come from the plugin ([ADR-014](ADR.md#adr-014-source-openai-and-zen-from-opencode-credentials)); Zen's resolved organization id is carried in the ephemeral `secret.accountId` field.
+
+Requests require HTTPS, reject redirects and use system trust. Shared HTTP errors keep `node:https` out of the plugin bundle. The cache and UI contain no provider credentials. The bridge descriptor has a separate per-start token and no provider credentials; Windows relies on the inherited per-user profile ACL. See [interfaces](INTERFACES.md) and [verification](TESTPLAN.md).

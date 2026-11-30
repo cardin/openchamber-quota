@@ -1,17 +1,19 @@
 import type {
+  AdapterConnection,
   Balance,
   Cap,
   ProviderKind,
   QuotaWindow,
-  StoredConnection,
 } from "../core/types.ts";
-import type { HttpOptions, HttpResult } from "../service/http.ts";
+import type { HttpOptions, HttpResult } from "../core/http-error.ts";
 
 export type AdapterContext = {
   now: () => number;
   requestJson: (url: string, options: HttpOptions) => Promise<HttpResult>;
   dataDir: string;
-  codexHome?: string;
+  /** Shared cycle budget: sequential fallback calls must not restart it. */
+  deadlineAt?: number;
+  signal?: AbortSignal;
 };
 
 export type AdapterResult = {
@@ -23,7 +25,7 @@ export type AdapterResult = {
 export type Adapter = {
   kind: ProviderKind;
   minIntervalMs: number;
-  fetch: (connection: StoredConnection, context: AdapterContext) => Promise<AdapterResult>;
+  fetch: (connection: AdapterConnection, context: AdapterContext) => Promise<AdapterResult>;
 };
 
 export const emptyResult = (): AdapterResult => ({ windows: [], caps: [], balances: [] });
