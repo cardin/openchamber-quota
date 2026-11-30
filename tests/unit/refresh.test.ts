@@ -75,6 +75,23 @@ describe("snapshot controller", () => {
     expect(approval).toContain(true);
   });
 
+  test("reports an unavailable snapshot and still delivers the next valid reading", async () => {
+    let status = 503;
+    const events: string[] = [];
+    const controller = new SnapshotController(
+      async () => ({ status, body: snapshot }),
+      () => events.push("loaded"),
+      undefined,
+      undefined,
+      undefined,
+      () => events.push("unavailable"),
+    );
+    await controller.load();
+    status = 200;
+    await controller.load();
+    expect(events).toEqual(["unavailable", "loaded"]);
+  });
+
   test("refresh posts then loads the snapshot and shared settings", async () => {
     const calls: Array<{ method: string; path: string }> = [];
     const controller = new SnapshotController(

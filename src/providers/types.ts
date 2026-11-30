@@ -1,9 +1,9 @@
 import type {
+  AdapterConnection,
   Balance,
   Cap,
   ProviderKind,
   QuotaWindow,
-  StoredConnection,
 } from "../core/types.ts";
 import type { HttpOptions, HttpResult } from "../core/http-error.ts";
 
@@ -25,7 +25,7 @@ export type AdapterResult = {
 export type Adapter = {
   kind: ProviderKind;
   minIntervalMs: number;
-  fetch: (connection: StoredConnection, context: AdapterContext) => Promise<AdapterResult>;
+  fetch: (connection: AdapterConnection, context: AdapterContext) => Promise<AdapterResult>;
 };
 
 export const emptyResult = (): AdapterResult => ({ windows: [], caps: [], balances: [] });

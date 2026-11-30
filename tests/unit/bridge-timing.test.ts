@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BRIDGE_PROVIDERS, BridgeTiming, bridgeMinimums, MANAGED_KINDS } from "../../src/core/bridge.ts";
+import { BRIDGE_PROVIDERS, BridgeTiming, bridgeMinimums } from "../../src/core/bridge.ts";
 
 describe("bridge constants", () => {
   test("declares the fixed timing budgets", () => {
@@ -41,16 +41,5 @@ describe("bridge constants", () => {
       tavily: 300_000,
       exa: 300_000,
     });
-  });
-
-  test("the OpenCode-owned kinds are managed", () => {
-    expect([...MANAGED_KINDS].sort()).toEqual([
-      "codex",
-      "exa",
-      "opencode-go",
-      "opencode-zen",
-      "openrouter",
-      "tavily",
-    ]);
   });
 });

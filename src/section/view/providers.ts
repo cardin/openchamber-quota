@@ -2,6 +2,7 @@ import type { ProviderSnapshot, Snapshot } from "../../core/types.ts";
 import {
   hasAuthenticationAttempt,
   isBridgeUnavailablePlaceholder,
+  isExaTeamKeyWarning,
 } from "../preferences.ts";
 import { escapeHtml } from "./html.ts";
 import { providerIcon } from "./icons.ts";
@@ -13,6 +14,13 @@ type ProviderRowStatus = {
 };
 
 const statusFor = (provider: ProviderSnapshot): ProviderRowStatus => {
+  if (isExaTeamKeyWarning(provider)) {
+    return {
+      label: "Warning",
+      tone: "warning",
+      detail: provider.error?.message ?? "",
+    };
+  }
   if (provider.error?.code === "auth") {
     return {
       label: "Authentication failed",
@@ -49,7 +57,6 @@ const statusFor = (provider: ProviderSnapshot): ProviderRowStatus => {
 };
 
 const setupFor = (provider: ProviderSnapshot): string => {
-  if (provider.kind === "custom") return "Custom connection";
   if (provider.kind === "tavily" || provider.kind === "exa") {
     return "OpenCode key or environment";
   }
@@ -67,7 +74,7 @@ export const renderProviderStatus = (snapshot: Snapshot): string => {
       return `<tr data-provider-row="${escapeHtml(provider.connectionId)}">
         <td data-label="Provider">
           <span class="quota-provider-cell">
-            <span class="quota-connection-icon">${providerIcon(provider.kind)}</span>
+            <span class="quota-provider-icon">${providerIcon(provider.kind)}</span>
             <span>${escapeHtml(provider.label)}</span>
           </span>
         </td>

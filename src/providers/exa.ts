@@ -1,7 +1,7 @@
 import type { Adapter } from "./types.ts";
 import { asArray, asNumber, asRecord } from "./parse.ts";
 import { HttpError } from "../core/http-error.ts";
-import { PROVIDER_MIN_INTERVAL_MS } from "../core/bridge.ts";
+import { EXA_TEAM_KEY_MESSAGE, PROVIDER_MIN_INTERVAL_MS } from "../core/bridge.ts";
 import type { Balance } from "../core/types.ts";
 
 /**
@@ -26,10 +26,7 @@ export const exaAdapter: Adapter = {
       signal: context.signal,
     }).catch((error: unknown) => {
       if (error instanceof HttpError && error.code === "auth") {
-        throw new HttpError(
-          "auth",
-          "Exa needs a Team Management service key in OpenCode to read credits.",
-        );
+        throw new HttpError("auth", EXA_TEAM_KEY_MESSAGE);
       }
       throw error;
     });

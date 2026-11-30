@@ -5,10 +5,11 @@
 - [Interfaces](INTERFACES.md) — service routes, storage, and schemas.
 - [Decisions](ADR.md) — architecture decision records.
 - [Test plan](TESTPLAN.md) — automated coverage, accessibility checks, and gaps.
+- [Releases](RELEASE.md) — merge-to-release versioning and assets.
 - [Contracts](contracts/README.md) — canonical JSON Schemas.
-- [Backlog](BACKLOG.md) — deferred provider work and verification gaps.
+- [Backlog](BACKLOG.md) — verification status.
 
-The Session Panel quota feature closed on 2026-11-25. Its decisions remain in [ADR.md](ADR.md); deferred provider work and remaining verification are in the [backlog](BACKLOG.md). The OpenCode credential handoff is implemented and automated-tested, with live baseline checks still open; see the [test plan](TESTPLAN.md).
+The Session Panel quota feature closed on 2026-11-25. Its decisions remain in [ADR.md](ADR.md). The OpenCode credential handoff was closed as complete on 2026-11-30; the owner waived Exa team-credit and live two-client checks, removed the package approval/recovery and outage/history checks, and does not require a live coordinator upgrade. Custom provider endpoints and service-stored keys were retired on 2026-11-30 ([ADR-025](ADR.md#adr-025-retire-custom-provider-support)). See the [backlog](BACKLOG.md) and [test plan](TESTPLAN.md).
 
 ## Build and test
 

@@ -4,8 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 import { renderBalance, renderCap, renderProvider } from "../../src/section/view/window.ts";
-import { CredentialStore } from "../../src/service/credentials.ts";
-import { Scheduler } from "../../src/service/scheduler.ts";
 import { SnapshotService } from "../../src/service/snapshot.ts";
 import { BridgeService } from "../../src/service/bridge.ts";
 import { bridgeUnavailableMessage } from "../../src/core/snapshot-merge.ts";
@@ -65,12 +63,8 @@ describe("US3 integration", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "quota-int-auth-"));
     const serverId = "b".repeat(64);
     let now = NOW;
-    const store = new CredentialStore(dir);
-    await store.load();
     const bridge = new BridgeService({ serverId, now: () => now });
     const service = new SnapshotService({
-      store,
-      scheduler: new Scheduler(),
       dataDir: dir,
       now: () => now,
       bridge,

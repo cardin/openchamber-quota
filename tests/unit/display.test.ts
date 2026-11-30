@@ -77,13 +77,13 @@ describe("display", () => {
     expect(cap).toContain("width:100.00%");
   });
 
-  test("missing reset shows an error, not a bar", () => {
+  test("missing reset shows a warning tooltip, not a bar", () => {
     const html = renderWindow(
       { id: "x", label: "X", remainingPercent: 40, resetAt: "not-a-date" },
       DEFAULT_SELECTION,
       NOW,
     );
-    expect(html).toContain("reset time unavailable");
+    expect(html).toContain('role="tooltip">Reset time unavailable.');
     expect(html).not.toContain("quota-bar");
   });
 
@@ -99,11 +99,16 @@ describe("display", () => {
     expect(balance).not.toContain("quota-bar");
   });
 
-  test("provider error replaces its bars", () => {
-    const provider = fixtureSnapshot().providers[1];
-    const html = renderProvider(provider, DEFAULT_SELECTION, NOW);
-    expect(html).toContain("Provider rejected the key.");
-    expect(html).not.toContain("quota-bar");
+  test("provider error details and retry time are in a tooltip, expanded or collapsed", () => {
+    const provider = {
+      ...fixtureSnapshot().providers[1],
+      error: { code: "rate_limited" as const, message: "Rate limited.", retryAt: new Date(NOW + 120_000).toISOString() },
+    };
+    for (const collapsed of [false, true]) {
+      const html = renderProvider(provider, DEFAULT_SELECTION, NOW, collapsed);
+      expect(html).toContain('role="tooltip">Rate limited. Retry in 2m.');
+      expect(html).not.toContain("quota-bar");
+    }
   });
 
   test("Tavily heading uses the decorative brand mark", () => {
@@ -239,7 +244,7 @@ describe("display", () => {
       NOW,
     );
     expect(html).toContain('<span class="quota-label">7d</span>');
-    expect(html).toContain("Usage unavailable.");
+    expect(html).toContain('role="tooltip">Usage unavailable.');
     expect(html).toContain("quota-window-error");
     expect(html).not.toContain("quota-bar");
   });
@@ -335,6 +340,7 @@ describe("display", () => {
       ...provider, windows: [failedWindow, ...provider.windows],
     }, DEFAULT_SELECTION, NOW, true, "earliest-reset");
     expect(rendered).toContain('data-collapsed-window="primary"');
+    expect(rendered).toContain('role="tooltip">Unavailable: Usage unavailable.');
     const balance = renderProvider({
       ...provider,
       windows: [failedWindow],

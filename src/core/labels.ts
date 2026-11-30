@@ -1,7 +1,6 @@
 import type { ProviderKind } from "./types.ts";
 
 export const PROVIDER_LABELS: Record<ProviderKind, string> = {
-  custom: "Custom provider",
   codex: "OpenAI",
   exa: "Exa",
   "opencode-go": "OpenCode Go",

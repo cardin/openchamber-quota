@@ -126,7 +126,7 @@ describe("shared settings contract", () => {
         changes: { collapsedQuota: {
           "bridge-openrouter": "least-remaining",
           "bridge-tavily": "balance:paygo-used",
-          "custom-fixture": `balance:${"x".repeat(80)}`,
+          "fixture-provider": `balance:${"x".repeat(80)}`,
         } },
       });
       expect(second.status).toBe(200);
@@ -135,7 +135,7 @@ describe("shared settings contract", () => {
         "bridge-codex": "earliest-reset",
         "bridge-openrouter": "least-remaining",
         "bridge-tavily": "balance:paygo-used",
-        "custom-fixture": `balance:${"x".repeat(80)}`,
+        "fixture-provider": `balance:${"x".repeat(80)}`,
       });
 
       const reloaded = new SettingsService(dir);

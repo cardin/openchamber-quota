@@ -2,8 +2,6 @@ export const renderEmpty = (
   hasProviders: boolean,
   hasVisible: boolean,
   hasConfigured = true,
-  hasAuthError = false,
-  hasBridgeProblem = false,
 ): string => {
   if (!hasProviders) {
     return `<div class="quota-empty" role="status">
@@ -12,18 +10,6 @@ export const renderEmpty = (
     </div>`;
   }
   if (!hasConfigured) {
-    if (hasAuthError) {
-      return `<div class="quota-empty" role="status">
-        <strong>A provider needs attention.</strong>
-        <p>Open <strong>Quota settings</strong> (sidebar → Pages) for the authentication error.</p>
-      </div>`;
-    }
-    if (hasBridgeProblem) {
-      return `<div class="quota-empty" role="status">
-        <strong>The OpenCode plugin is not connected.</strong>
-        <p>If you just approved the extension, restart OpenCode or OpenChamber.</p>
-      </div>`;
-    }
     return `<div class="quota-empty" role="status">
       <strong>No signed-in providers.</strong>
       <p>Sign in to a provider in OpenCode, then refresh.</p>
@@ -37,3 +23,9 @@ export const renderEmpty = (
   }
   return "";
 };
+
+export const renderPanelWarning = (details: string[]): string =>
+  details.length
+    ? `<div class="quota-section-warning">${renderWarning("panel", "Quotas warning", details.join("\n"))}</div>`
+    : "";
+import { renderWarning } from "./warning.ts";

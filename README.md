@@ -19,6 +19,8 @@ OpenCode and the OpenChamber server must run on the same machine to refresh Open
 3. Connect your providers in OpenCode CLI
 4. Reopen OpenChamber and look for **Quotas** in **Work Status**. If it’s hidden, use **Choose sections**.
 
+Published builds are on [GitHub Releases](https://github.com/cardin/openchamber-quota/releases); each ZIP is the extension folder with a SHA-256 checksum.
+
 ## Supported providers
 
 **OpenRouter, OpenCode Go, OpenCode Zen, OpenAI, Tavily, and Exa.**

@@ -4,8 +4,6 @@ import path from "node:path";
 import { serverIdFor } from "../core/bridge-path.ts";
 import { BridgeService } from "./bridge.ts";
 import { BridgeDescriptorWriter } from "./bridge-descriptor.ts";
-import { CredentialStore } from "./credentials.ts";
-import { Scheduler } from "./scheduler.ts";
 import { SettingsService } from "./settings.ts";
 import { SnapshotService } from "./snapshot.ts";
 import { handleRequest } from "./routes.ts";
@@ -22,20 +20,15 @@ if (!port || !token) {
 }
 
 const serverId = serverIdFor(dataDir);
-const store = new CredentialStore(dataDir);
-await store.load();
 const settings = new SettingsService(dataDir);
 await settings.load();
 const bridge = new BridgeService({ serverId });
 const snapshot = new SnapshotService({
-  store,
-  scheduler: new Scheduler(),
   dataDir,
   bridge,
   settings,
 });
 await snapshot.loadCache();
-snapshot.start();
 const descriptor = new BridgeDescriptorWriter(serverId, port);
 
 const server = http.createServer((request, response) => {
@@ -56,12 +49,10 @@ const server = http.createServer((request, response) => {
     try {
       const result = await handleRequest(
         {
-          store,
           snapshot,
           settings,
           token,
           bridgeToken: descriptor.descriptor().token,
-          dataDir,
         },
         {
           method: request.method ?? "GET",
@@ -83,7 +74,6 @@ let closing = false;
 const shutdown = async (): Promise<void> => {
   if (closing) return;
   closing = true;
-  snapshot.stop();
   await descriptor.cleanup();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1_000).unref?.();

@@ -35,7 +35,19 @@ export const openCodeZenAdapter: Adapter = {
       requestOptions,
     );
     const usageBody = asRecord(usage.body) ?? {};
-    const requests = asNumber(usageBody.requests);
+    // The current Console API returns per-model items with totalRequests;
+    // older responses exposed a top-level requests count.
+    const items = Array.isArray(usageBody.items) ? usageBody.items : null;
+    let requests = asNumber(usageBody.requests);
+    if (items) {
+      const totals = items.map((item) => asNumber(asRecord(item)?.totalRequests));
+      const reported = totals.filter((value): value is number => value !== null);
+      requests = items.length === 0
+        ? 0
+        : reported.length === totals.length
+          ? reported.reduce((sum, value) => sum + value, 0)
+          : null;
+    }
     const balances: Balance[] = requests !== null && requests >= 0
       ? [{ id: "requests", label: "Requests (30d)", value: requests, unit: "requests" }]
       : [];

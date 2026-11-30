@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AdapterContext } from "../../src/providers/types.ts";
-import { DEFAULT_SELECTION, type ProviderKind, type StoredConnection } from "../../src/core/types.ts";
-import { customAdapter } from "../../src/providers/custom.ts";
+import { DEFAULT_SELECTION, type AdapterConnection, type ProviderKind } from "../../src/core/types.ts";
 import { tavilyAdapter } from "../../src/providers/tavily.ts";
 import { openRouterAdapter } from "../../src/providers/openrouter.ts";
 import { openCodeGoAdapter } from "../../src/providers/opencode-go.ts";
@@ -10,7 +9,7 @@ import { openCodeZenAdapter } from "../../src/providers/opencode-zen.ts";
 import { exaAdapter } from "../../src/providers/exa.ts";
 import { HttpError } from "../../src/core/http-error.ts";
 import { renderWindow } from "../../src/section/view/window.ts";
-import { customPayload, NOW, RESET } from "../fixtures/provider.ts";
+import { NOW, RESET } from "../fixtures/provider.ts";
 
 const context = (body: (url: string) => unknown): AdapterContext => ({
   now: () => NOW,
@@ -21,8 +20,8 @@ const context = (body: (url: string) => unknown): AdapterContext => ({
 const connection = (
   kind: ProviderKind,
   secret: Record<string, string> = {},
-  extra: Partial<StoredConnection> = {},
-): StoredConnection => ({
+  extra: Partial<AdapterConnection> = {},
+): AdapterConnection => ({
   id: kind,
   kind,
   label: kind,
@@ -32,17 +31,6 @@ const connection = (
 });
 
 describe("provider adapters", () => {
-  test("custom parses the supported format", async () => {
-    const result = await customAdapter.fetch(
-      connection("custom", { apiKey: "key" }, { endpoint: "https://example.com/quota" }),
-      context(() => customPayload),
-    );
-    expect(result.windows).toHaveLength(1);
-    expect(result.windows[0].remainingPercent).toBe(25);
-    expect(result.caps).toHaveLength(1);
-    expect(result.balances).toHaveLength(1);
-  });
-
   test("tavily maps plan, key, and PAYG limits to monthly windows", async () => {
     const result = await tavilyAdapter.fetch(
       connection("tavily", { apiKey: "tvly" }),
@@ -296,16 +284,6 @@ describe("provider adapters", () => {
     expect(result.windows.find((window) => window.label === "7d")?.remainingPercent).toBe(70);
   });
 
-  test("custom rejects a non-JSON content type", async () => {
-    const adapterContext = context(() => customPayload);
-    await expect(
-      customAdapter.fetch(connection("custom", { apiKey: "key" }, { endpoint: "https://example.com/quota" }), {
-        ...adapterContext,
-        requestJson: async () => ({ status: 200, body: customPayload, contentType: "text/html" }),
-      }),
-    ).rejects.toThrow("application/json");
-  });
-
   test("codex maps supplied ChatGPT windows and credits", async () => {
     const result = await codexAdapter.fetch(
       connection("codex", { accessToken: "token", accountId: "acct" }),
@@ -514,6 +492,23 @@ describe("provider adapters", () => {
         return { status: 200, body: { requests: 0 } };
       },
     })).rejects.toBe(limited);
+  });
+
+  test("zen reads the current per-model usage shape and ignores the retired budget endpoint", async () => {
+    const result = await openCodeZenAdapter.fetch(connection("opencode-zen", { apiKey: "key" }), {
+      now: () => NOW,
+      dataDir: "",
+      requestJson: async (url) => {
+        if (url.includes("/usage/models")) {
+          return { status: 200, body: { items: [{ totalRequests: 2 }, { totalRequests: 5 }] } };
+        }
+        throw new HttpError("provider_error", "The provider returned HTTP 404.", 404);
+      },
+    });
+    expect(result.balances).toEqual([
+      { id: "requests", label: "Requests (30d)", value: 7, unit: "requests" },
+    ]);
+    expect(result.caps).toEqual([]);
   });
 
   test("zen maps requests and budget caps", async () => {

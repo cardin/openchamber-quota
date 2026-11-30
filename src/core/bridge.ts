@@ -33,6 +33,10 @@ export const BRIDGE_PROVIDER_IDS: readonly BridgeProviderId[] = BRIDGE_PROVIDERS
   (provider) => provider.id,
 );
 
+/** Exa exposes team credits only to a Team Management service key. */
+export const EXA_TEAM_KEY_MESSAGE =
+  "Exa needs a Team Management service key in OpenCode to read credits.";
+
 export const BRIDGE_ROWS = new Map<BridgeProviderId, BridgeProviderRow>(
   BRIDGE_PROVIDERS.map((provider) => [provider.id, provider]),
 );
@@ -49,19 +53,6 @@ export const isBridgeConnectionId = (id: string): boolean =>
 
 export const isBridgeProviderId = (value: unknown): value is BridgeProviderId =>
   typeof value === "string" && (BRIDGE_PROVIDER_IDS as readonly string[]).includes(value);
-
-/** Provider kinds whose credentials belong to OpenCode and may never be stored. */
-export const MANAGED_KINDS: readonly ProviderKind[] = [
-  "openrouter",
-  "opencode-go",
-  "opencode-zen",
-  "codex",
-  "tavily",
-  "exa",
-];
-
-export const isManagedKind = (kind: string): boolean =>
-  (MANAGED_KINDS as readonly string[]).includes(kind);
 
 export const BridgeTiming = {
   fetchIntervalMs: 300_000,

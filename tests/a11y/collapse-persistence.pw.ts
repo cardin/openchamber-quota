@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,9 +11,12 @@ const origin = "https://quota.persistence.test";
 const snapshot = {
   version: 1,
   generatedAt: new Date().toISOString(),
-  providers: [bridgeProviderFixture(3), bridgeProviderFixture(4)],
+  providers: [bridgeProviderFixture(3), bridgeProviderFixture(4), bridgeProviderFixture(0, "error")],
 };
+const sectionCss = readFileSync(new URL("../../src/section/style.css", import.meta.url), "utf8");
 const hostPage = `<!doctype html>
+  <meta charset="utf-8">
+  <div id="host-controls"></div>
   <script>
     const tokens = Object.fromEntries(
       ("background elevated foreground muted subtle border hover selection focus primary mutedSurface " +
@@ -29,6 +33,22 @@ const hostPage = `<!doctype html>
           surface: "status", connection: { connected: false, account: "" }, settings: {}, item: null,
           features: { statusControls: true },
         } });
+      } else if (req.type === "status-controls") {
+        const box = document.getElementById("host-controls");
+        box.replaceChildren(...req.payload.controls.map((control) => {
+          const button = document.createElement("button");
+          button.textContent = control.label;
+          button.addEventListener("click", () => {
+            event.source.postMessage({
+              channel: req.channel, v: req.v, type: "status-control-event", payload: { id: control.id },
+            }, "*");
+          });
+          return button;
+        }));
+        reply({ type: "result", id: req.id, ok: true });
+      } else if (req.type === "toast") {
+        window.lastToast = req.payload.message;
+        reply({ type: "result", id: req.id, ok: true });
       } else if (req.type === "service-request") {
         const { path, method, body } = req.payload;
         const response = await fetch(path, { method, body });
@@ -60,7 +80,7 @@ test("providers retain their individual collapse state when Quotas reopens", asy
         case "/section":
           return route.fulfill({
             contentType: "text/html",
-            body: '<!doctype html><div id="root"></div><script src="/section.js"></script>',
+            body: `<!doctype html><meta charset="utf-8"><style>${sectionCss}</style><div id="root"></div><script src="/section.js"></script>`,
           });
         case "/section.js":
           return route.fulfill({ contentType: "text/javascript", body: sectionBundle });
@@ -88,6 +108,7 @@ test("providers retain their individual collapse state when Quotas reopens", asy
       const quotas = page.frameLocator('iframe[title="Quotas"]');
       return {
         page,
+        quotas,
         tavily: quotas.locator('button[data-provider="bridge-tavily"]'),
         openai: quotas.locator('button[data-provider="bridge-codex"]'),
       };
@@ -95,6 +116,13 @@ test("providers retain their individual collapse state when Quotas reopens", asy
 
     const first = await open();
     await expect(first.tavily).toHaveAttribute("aria-expanded", "true");
+    const warning = first.page.locator("#host-controls button", { hasText: "⚠" });
+    await expect(warning).toBeVisible();
+    expect(await first.page.locator("#host-controls button").allTextContents()).toEqual(["⚠", "↻"]);
+    await expect(first.quotas.locator(".quota-section-warning")).toHaveCount(0);
+    await warning.click();
+    await expect.poll(() => first.page.evaluate(() => (window as { lastToast?: string }).lastToast))
+      .toContain("A provider needs attention");
     const saved = first.page.waitForResponse((response) =>
       response.url() === `${origin}/settings` &&
       response.request().method() === "PATCH" && response.status() === 200);

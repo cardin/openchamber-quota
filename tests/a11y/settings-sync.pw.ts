@@ -75,8 +75,6 @@ const openSettings = async (
         return route.fulfill({ contentType: "text/javascript", body: settingsBundle });
       case "/snapshot":
         return route.fulfill({ json: snapshot });
-      case "/connections":
-        return route.fulfill({ json: { connections: [] } });
       case "/refresh":
         return route.fulfill({ status: 202, json: { accepted: true } });
       case "/settings":

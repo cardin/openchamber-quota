@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref_name == 'master' || github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Determine next version
+        id: version
+        env:
+          BUMP: ${{ github.event.inputs.bump || 'auto' }}
+        run: bun scripts/release/next-version.ts --bump="$BUMP"
+
+      - name: Check for an existing release
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "stop=false" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.version.outputs.skip }}" != "true" ]; then
+            exit 0
+          fi
+          echo "stop=true" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+            exit 0
+          fi
+          echo "Tag $TAG exists without a release; recreating the release."
+          git checkout --detach "$TAG"
+          git archive --format=zip --prefix=openchamber-quota/ \
+            -o "openchamber-quota-${TAG}.zip" HEAD
+          sha256sum "openchamber-quota-${TAG}.zip" > "openchamber-quota-${TAG}.zip.sha256"
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --generate-notes \
+            --latest \
+            --verify-tag \
+            "openchamber-quota-${TAG}.zip" \
+            "openchamber-quota-${TAG}.zip.sha256"
+
+      - name: Typecheck
+        if: steps.guard.outputs.stop != 'true'
+        run: bun run typecheck
+
+      - name: Unit tests
+        if: steps.guard.outputs.stop != 'true'
+        run: bun test
+
+      - name: Install Playwright Chromium
+        if: steps.guard.outputs.stop != 'true'
+        run: bunx playwright install --with-deps chromium
+
+      - name: Accessibility checks
+        if: steps.guard.outputs.stop != 'true'
+        run: PW_CHANNEL=chromium bun run test:a11y
+
+      - name: Set release version
+        if: steps.guard.outputs.stop != 'true'
+        run: bun scripts/release/set-version.ts "${{ steps.version.outputs.version }}"
+
+      - name: Build bundles
+        if: steps.guard.outputs.stop != 'true'
+        run: bun run build
+
+      - name: Create release commit and tag
+        if: steps.guard.outputs.stop != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json \
+            src/section/main.js \
+            src/settings/main.js \
+            src/service/main.js \
+            src/opencode-plugin/index.js
+          git commit -m "chore(release): $TAG [skip release]"
+          git tag -a "$TAG" -m "$TAG"
+
+      - name: Publish release
+        if: steps.guard.outputs.stop != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cleanup() {
+            gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 \
+              || git push origin ":refs/tags/$TAG" >/dev/null 2>&1 \
+              || true
+          }
+          trap cleanup ERR
+          git push origin "refs/tags/$TAG"
+          git archive --format=zip --prefix=openchamber-quota/ \
+            -o "openchamber-quota-${TAG}.zip" HEAD
+          sha256sum "openchamber-quota-${TAG}.zip" > "openchamber-quota-${TAG}.zip.sha256"
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --generate-notes \
+            --latest \
+            --verify-tag \
+            "openchamber-quota-${TAG}.zip" \
+            "openchamber-quota-${TAG}.zip.sha256"
+          trap - ERR

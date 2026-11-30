@@ -1,6 +1,6 @@
 import { BRIDGE_PROVIDERS } from "../core/bridge.ts";
 import type { BridgeProviderRow } from "../core/bridge.ts";
-import type { ProviderKind, Secret, StoredConnection } from "../core/types.ts";
+import type { AdapterConnection, ProviderKind, Secret } from "../core/types.ts";
 
 /**
  * The subset of the OpenCode V2 plugin context this plugin uses. It is
@@ -32,7 +32,7 @@ export type OpenCodeCredential = {
 };
 
 export type CredentialOutcome =
-  | { ok: true; connection: StoredConnection; credentialType: "api" | "oauth" }
+  | { ok: true; connection: AdapterConnection; credentialType: "api" | "oauth" }
   | {
       ok: false;
       state: "unconfigured" | "error";

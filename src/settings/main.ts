@@ -1,6 +1,6 @@
 import { connectHost } from "@openchamber/sdk";
 import { applyHostReady } from "@openchamber/sdk/ui";
-import type { Connection, DisplaySelection, SettingsChanges, SettingsEnvelope, Snapshot } from "../core/types.ts";
+import type { DisplaySelection, SettingsChanges, SettingsEnvelope, Snapshot } from "../core/types.ts";
 import { DEFAULT_SELECTION } from "../core/types.ts";
 import {
   changesFor,
@@ -14,7 +14,7 @@ import {
   setResetTime,
 } from "../section/preferences.ts";
 import { serviceCall } from "../section/host.ts";
-import { renderConnections } from "../section/view/connections.ts";
+import { renderProviderSection } from "../section/view/provider-section.ts";
 import { renderSelector } from "../section/view/selector.ts";
 import { escapeHtml } from "../section/view/html.ts";
 
@@ -24,26 +24,14 @@ const root = document.querySelector<HTMLElement>("#root");
 if (!root) throw new Error("Missing #root");
 
 let snapshot: Snapshot | null = null;
-let connections: Connection[] = [];
 let selection: DisplaySelection = { ...DEFAULT_SELECTION };
 let revision = 0;
 let error = "";
 let started = false;
-let connectionsGeneration = 0;
-
-const loadConnections = async (): Promise<void> => {
-  const generation = connectionsGeneration;
-  const response = await call({ method: "GET", path: "/connections" });
-  if (generation !== connectionsGeneration) return;
-  const body = response.body as { connections?: Connection[] };
-  connections = Array.isArray(body?.connections) ? body.connections : [];
-};
 
 const loadSnapshot = async (): Promise<void> => {
-  const generation = connectionsGeneration;
   const response = await call({ method: "GET", path: "/snapshot" });
-  if (generation === connectionsGeneration && response.status === 200 &&
-    response.body && typeof response.body === "object") {
+  if (response.status === 200 && response.body && typeof response.body === "object") {
     snapshot = response.body as Snapshot;
   }
 };
@@ -90,7 +78,7 @@ const editDisplay = (edit: (base: DisplaySelection) => DisplaySelection): Promis
   commit((base) => changesFor(base, edit(base)));
 
 const loadPage = async (): Promise<void> => {
-  await Promise.all([loadSettings(), loadConnections(), loadSnapshot()]);
+  await Promise.all([loadSettings(), loadSnapshot()]);
   render();
 };
 
@@ -113,7 +101,7 @@ const render = (): void => {
     </div>
   </header>
   ${error ? `<div class="quota-error" role="alert">${escapeHtml(error)}</div>` : ""}
-  ${renderConnections(connections, snapshot)}
+  ${renderProviderSection(snapshot)}
   ${snapshot ? renderSelector(snapshot, selection) : `<div class="quota-row-loading">Loading quota…</div>`}`;
 };
 
@@ -132,42 +120,6 @@ root.addEventListener("click", (event) => {
       return moveProvider(base, providerId, delta, ids);
     });
     return;
-  }
-  if (action === "delete-connection" && target.dataset.id) {
-    const id = target.dataset.id;
-    void (async () => {
-      const response = await call({
-        method: "DELETE",
-        path: `/connections/${encodeURIComponent(id)}`,
-      });
-      if (response.status >= 400) {
-        error = "Could not remove the provider.";
-        render();
-        return;
-      }
-      error = "";
-      connectionsGeneration++;
-      connections = connections.filter((connection) => connection.id !== id);
-      if (snapshot) snapshot = {
-        ...snapshot,
-        providers: snapshot.providers.filter((provider) => provider.connectionId !== id),
-      };
-      render();
-    })().catch(showServiceError);
-    return;
-  }
-  if (action === "test-connection" && target.dataset.id) {
-    void (async () => {
-      const response = await call({
-        method: "POST",
-        path: `/connections/${encodeURIComponent(target.dataset.id!)}/test`,
-      });
-      const body = response.body as { ok?: boolean; error?: { message?: string } };
-      await host.toast({
-        kind: body.ok ? "success" : "error",
-        message: body.ok ? "Connection works." : body.error?.message ?? "Connection failed.",
-      });
-    })();
   }
 });
 

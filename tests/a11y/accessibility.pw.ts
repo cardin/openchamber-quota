@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
-import { renderConnections } from "../../src/section/view/connections.ts";
+import { renderProviderSection } from "../../src/section/view/provider-section.ts";
 import { renderSelector } from "../../src/section/view/selector.ts";
 import { renderProvider } from "../../src/section/view/window.ts";
 import { NOW, RESET } from "../fixtures/provider.ts";
@@ -68,7 +68,7 @@ const pageFor = (theme: keyof typeof tokens, withBars: boolean): string => {
       ${sectionCss}
       ${settingsCss}
     </style></head><body><div id="root">
-      ${renderConnections([])}
+      ${renderProviderSection()}
       ${bars}
     </div></body></html>`;
 };
@@ -132,10 +132,9 @@ for (const theme of ["light", "dark"] as const) {
         section,
         text: {
           note: text(".quota-section-note"),
-          label: text(".quota-field"),
+          muted: text(".quota-muted"),
           value: text(".quota-value"),
           reset: text(".quota-reset"),
-          button: text(".quota-form button"),
         },
         bars,
       };
@@ -182,6 +181,20 @@ test("settings provider table shows auth errors without listing unconfigured pro
         },
       },
       {
+        connectionId: "bridge-codex",
+        kind: "codex" as const,
+        label: "OpenAI",
+        state: "error" as const,
+        windows: [],
+        caps: [],
+        balances: [],
+        refreshing: false,
+        error: {
+          code: "auth" as const,
+          message: "OpenAI rejected the sign-in. Sign in again in OpenCode, then refresh.",
+        },
+      },
+      {
         connectionId: "bridge-opencode-go",
         kind: "opencode-go" as const,
         label: "OpenCode Go",
@@ -204,10 +217,11 @@ test("settings provider table shows auth errors without listing unconfigured pro
         --oc-font:system-ui,sans-serif; --oc-radius:8px;
       }
       ${sectionCss}${settingsCss}
-    </style></head><body><div id="root">${renderConnections([], snapshot)}</div></body></html>`);
+    </style></head><body><div id="root">${renderProviderSection(snapshot)}</div></body></html>`);
   await page.setViewportSize({ width: 360, height: 700 });
   await expect(page.getByRole("table")).toHaveCount(1);
   await expect(page.getByText("Authentication failed")).toBeVisible();
+  await expect(page.getByText("Warning")).toBeVisible();
   await expect(page.getByText("Team Management service key")).toBeVisible();
   await expect(page.locator('[data-provider-row="bridge-opencode-go"]')).toHaveCount(0);
   const overflow = await page.evaluate(
@@ -311,21 +325,32 @@ test("shared display controls and transient/stale statuses are accessible", asyn
     "data-historical",
     "true",
   );
-  await expect(page.locator('[data-provider="bridge-openrouter"] .quota-error')).toContainText(
-    "OpenRouter did not respond",
-  );
-  await expect(page.locator('[data-provider="bridge-openrouter"] .quota-error')).toHaveCSS(
-    "white-space",
-    "normal",
-  );
+  const networkWarning = page.getByRole("button", { name: "OpenRouter quota warning" });
+  const networkDetails = page.locator("#quota-warning-provider-bridge-openrouter-details");
+  const staleWarning = page.getByRole("button", { name: "OpenAI quota warning" });
+  const staleDetails = page.locator("#quota-warning-provider-bridge-codex-details");
+  await expect(networkWarning).toBeVisible();
+  await expect(networkDetails).toBeHidden();
+  await expect(staleDetails).toBeHidden();
+  await networkWarning.hover();
+  await expect(networkDetails).toBeVisible();
+  await expect(networkDetails).toContainText("OpenRouter did not respond");
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
   );
   expect(overflow).toBe(false);
+  await networkDetails.hover();
+  await expect(networkDetails).toBeVisible();
+  await page.locator("h3").first().hover({ position: { x: 10, y: 5 } });
+  await expect(networkDetails).toBeHidden();
   await expect(page.locator('[data-provider="bridge-openrouter"] .quota-bar')).toHaveCount(0);
-  await expect(page.locator('[data-provider="bridge-codex"] .quota-stale')).toContainText(
-    "showing the last reading",
-  );
+  await page.getByRole("button", { name: "OpenAI", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(staleWarning).toBeFocused();
+  await expect(staleDetails).toBeVisible();
+  await expect(staleWarning).toHaveAccessibleDescription(/showing the last reading/);
+  await page.keyboard.press("Tab");
+  await expect(staleDetails).toBeHidden();
   await expect(page.locator('[data-provider="bridge-codex"] .quota-benchmark')).toHaveCount(0);
   await expect(page.locator('[data-provider="bridge-codex"] [role="img"]')).toHaveAttribute(
     "aria-label",

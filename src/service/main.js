@@ -7739,7 +7739,7 @@ var require_dist = __commonJS(function(exports, module) {
 // src/service/main.ts
 import http from "node:http";
 import os2 from "node:os";
-import path5 from "node:path";
+import path4 from "node:path";
 
 // src/core/bridge-path.ts
 import { createHash } from "node:crypto";
@@ -7759,15 +7759,6 @@ var BRIDGE_PROVIDER_IDS = BRIDGE_PROVIDERS.map((provider) => provider.id);
 var BRIDGE_ROWS = new Map(BRIDGE_PROVIDERS.map((provider) => [provider.id, provider]));
 var BRIDGE_CONNECTION_IDS = BRIDGE_PROVIDERS.map((provider) => provider.connectionId);
 var isBridgeConnectionId = (id) => BRIDGE_PROVIDERS.some((provider) => provider.connectionId === id);
-var MANAGED_KINDS = [
-  "openrouter",
-  "opencode-go",
-  "opencode-zen",
-  "codex",
-  "tavily",
-  "exa"
-];
-var isManagedKind = (kind) => MANAGED_KINDS.includes(kind);
 var BridgeTiming = {
   fetchIntervalMs: 300000,
   statePollMs: 1000,
@@ -7783,11 +7774,7 @@ var bridgeMinimums = () => {
     result[id] = BridgeTiming.fetchIntervalMs;
   return result;
 };
-var PROVIDER_MIN_INTERVAL_MS = 300000;
-var EVENT_MIN_INTERVAL_MS = 30000;
-var BACKOFF_FIRST_MS = 60000;
 var BACKOFF_MAX_MS = 15 * 60000;
-var backoffMs = (failures) => failures <= 0 ? 0 : Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** (failures - 1));
 var RETRY_WAIT_MAX_MS = 24 * 60 * 60000;
 
 // src/core/bridge-path.ts
@@ -7887,7 +7874,6 @@ var quota_snapshot_schema_default = {
         },
         kind: {
           enum: [
-            "custom",
             "codex",
             "exa",
             "opencode-go",
@@ -8510,209 +8496,12 @@ class BridgeDescriptorWriter {
   }
 }
 
-// src/service/credentials.ts
+// src/service/settings.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { mkdir as mkdir2, readFile as readFile2, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
 import path2 from "node:path";
-var EMPTY = { version: 1, connections: [] };
-var isRecord2 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-var normalizeFile = (value) => {
-  if (!isRecord2(value) || !Array.isArray(value.connections))
-    return { ...EMPTY };
-  const connections = value.connections.filter((entry) => {
-    if (!isRecord2(entry))
-      return false;
-    return typeof entry.id === "string" && typeof entry.kind === "string" && typeof entry.label === "string" && typeof entry.createdAt === "string" && isRecord2(entry.secret);
-  });
-  return { version: 1, connections };
-};
-var toPublic = (entry) => {
-  const { secret: _secret, accountId: _accountId, ...connection } = entry;
-  return connection;
-};
-var slug = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "provider";
-var isNamedKind = (kind) => kind !== "custom";
-
-class CredentialStore {
-  dataDir;
-  file;
-  data = { ...EMPTY };
-  constructor(dataDir) {
-    this.dataDir = dataDir;
-    this.file = path2.join(dataDir, "connections.json");
-  }
-  async load() {
-    try {
-      this.data = normalizeFile(JSON.parse(await readFile2(this.file, "utf8")));
-    } catch {
-      this.data = { ...EMPTY };
-    }
-  }
-  async save() {
-    await mkdir2(this.dataDir, { recursive: true });
-    const temp = `${this.file}.${process.pid}.${randomUUID2()}.tmp`;
-    await writeFile2(temp, JSON.stringify(this.data, null, 2), { mode: 384 });
-    await rename2(temp, this.file);
-  }
-  list() {
-    return this.data.connections.filter((entry) => !isManagedKind(entry.kind)).map(toPublic);
-  }
-  entries() {
-    return this.data.connections.filter((entry) => !isManagedKind(entry.kind));
-  }
-  get(id) {
-    const entry = this.data.connections.find((candidate) => candidate.id === id);
-    return entry && !isManagedKind(entry.kind) ? entry : undefined;
-  }
-  async upsert(input) {
-    if (isManagedKind(input.kind)) {
-      throw new Error("This provider signs in through OpenCode and cannot store a key here.");
-    }
-    const existing = input.id ? this.get(input.id) : undefined;
-    if (isNamedKind(input.kind)) {
-      const clash = this.data.connections.find((entry) => entry.kind === input.kind && entry.id !== existing?.id);
-      if (clash)
-        throw new Error(`A ${input.kind} connection already exists.`);
-    } else {
-      const clash = this.data.connections.find((entry) => entry.kind === "custom" && entry.id !== existing?.id && entry.label.toLowerCase() === input.label.toLowerCase());
-      if (clash)
-        throw new Error("A custom provider with this label already exists.");
-    }
-    const now = new Date().toISOString();
-    const id = existing?.id ?? (isNamedKind(input.kind) ? input.kind : `custom-${slug(input.label)}${this.data.connections.some((entry) => entry.id === `custom-${slug(input.label)}`) ? `-${Date.now().toString(36)}` : ""}`);
-    const secret = {
-      ...existing?.secret.apiKey && !input.apiKey ? { apiKey: existing.secret.apiKey } : {},
-      ...input.apiKey ? { apiKey: input.apiKey } : {},
-      ...existing?.secret.accessToken && !input.accessToken ? { accessToken: existing.secret.accessToken } : {},
-      ...input.accessToken ? { accessToken: input.accessToken } : {},
-      ...input.accountId ? { accountId: input.accountId } : {}
-    };
-    if (input.kind === "codex" && !secret.accessToken && existing?.secret.accessToken) {
-      secret.accessToken = existing.secret.accessToken;
-    }
-    if (input.kind === "codex" && !secret.accountId && existing?.secret.accountId) {
-      secret.accountId = existing.secret.accountId;
-    }
-    const connection = {
-      id,
-      kind: input.kind,
-      label: input.label,
-      ...input.endpoint ? { endpoint: input.endpoint } : existing?.endpoint ? { endpoint: existing.endpoint } : {},
-      ...secret.accountId ? { accountId: secret.accountId } : {},
-      createdAt: existing?.createdAt ?? now,
-      secret
-    };
-    this.data.connections = existing ? this.data.connections.map((entry) => entry.id === id ? connection : entry) : [...this.data.connections, connection];
-    await this.save();
-    return toPublic(connection);
-  }
-  async remove(id) {
-    const before = this.data.connections.length;
-    this.data.connections = this.data.connections.filter((entry) => entry.id !== id);
-    if (this.data.connections.length === before)
-      return false;
-    await this.save();
-    return true;
-  }
-  async setTestResult(id, result) {
-    const entry = this.get(id);
-    if (!entry)
-      return;
-    entry.lastTestAt = new Date().toISOString();
-    entry.lastTestResult = result;
-    await this.save();
-  }
-}
-
-// src/service/scheduler.ts
-class Scheduler {
-  states = new Map;
-  exportState() {
-    const result = {};
-    for (const [id, state] of this.states) {
-      result[id] = {
-        lastAttempt: state.lastAttempt,
-        retryAt: state.retryAt,
-        failures: state.failures
-      };
-    }
-    return result;
-  }
-  importState(state) {
-    if (!state || typeof state !== "object")
-      return;
-    for (const [id, value] of Object.entries(state)) {
-      if (!value || typeof value !== "object")
-        continue;
-      const lastAttempt = Number(value.lastAttempt);
-      const retryAt = Number(value.retryAt);
-      const failures = Number(value.failures);
-      this.states.set(id, {
-        inFlight: false,
-        lastAttempt: Number.isFinite(lastAttempt) && lastAttempt > 0 ? lastAttempt : 0,
-        retryAt: Number.isFinite(retryAt) && retryAt > 0 ? retryAt : 0,
-        failures: Number.isFinite(failures) && failures > 0 ? Math.floor(failures) : 0
-      });
-    }
-  }
-  state(id) {
-    const current = this.states.get(id);
-    if (current)
-      return current;
-    const next = { inFlight: false, lastAttempt: 0, retryAt: 0, failures: 0 };
-    this.states.set(id, next);
-    return next;
-  }
-  isRefreshing(id) {
-    return this.state(id).inFlight;
-  }
-  waitUntil(state, minIntervalMs) {
-    const intervalAt = state.lastAttempt ? state.lastAttempt + Math.max(minIntervalMs, backoffMs(state.failures)) : 0;
-    return Math.max(intervalAt, state.retryAt);
-  }
-  nextAllowedAt(id, minIntervalMs, now) {
-    return Math.max(now, this.waitUntil(this.state(id), minIntervalMs));
-  }
-  begin(id, minIntervalMs, now, options = {}) {
-    const state = this.state(id);
-    if (state.inFlight)
-      return false;
-    const floor = options.manual && state.lastAttempt ? state.lastAttempt + Math.max(EVENT_MIN_INTERVAL_MS, backoffMs(state.failures)) : this.waitUntil(state, minIntervalMs);
-    if (now < Math.max(floor, state.retryAt))
-      return false;
-    state.inFlight = true;
-    state.lastAttempt = now;
-    return true;
-  }
-  finish(id, retryAt, failed = false) {
-    const state = this.state(id);
-    state.inFlight = false;
-    state.failures = failed ? state.failures + 1 : 0;
-    if (retryAt)
-      state.retryAt = retryAt;
-    else if (!failed)
-      state.retryAt = 0;
-  }
-  reset(id) {
-    this.states.delete(id);
-  }
-}
-
-// src/service/settings.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdir as mkdir3, readFile as readFile3, rename as rename3, writeFile as writeFile3 } from "node:fs/promises";
-import path3 from "node:path";
 
 // src/core/types.ts
-var PROVIDER_KINDS = [
-  "custom",
-  "codex",
-  "exa",
-  "opencode-go",
-  "openrouter",
-  "tavily",
-  "opencode-zen"
-];
 var DEFAULT_SELECTION = {
   saved: false,
   providers: [],
@@ -8731,21 +8520,21 @@ var DEFAULT_SELECTION = {
 };
 
 // src/core/selection.ts
-var isRecord3 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+var isRecord2 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 var stringList = (value) => Array.isArray(value) ? [...new Set(value.filter((entry) => typeof entry === "string" && entry.length > 0))] : [];
 var normalizeSelection = (value) => {
-  if (!isRecord3(value))
+  if (!isRecord2(value))
     return structuredClone(DEFAULT_SELECTION);
   const providers = stringList(value.providers);
   const windows = {};
-  if (isRecord3(value.windows)) {
+  if (isRecord2(value.windows)) {
     for (const [id, list] of Object.entries(value.windows)) {
       if (Array.isArray(list))
         windows[id] = stringList(list);
     }
   }
   const collapsedQuota = {};
-  if (isRecord3(value.collapsedQuota)) {
+  if (isRecord2(value.collapsedQuota)) {
     for (const [id, mode] of Object.entries(value.collapsedQuota)) {
       if (typeof mode === "string" && mode.length > 0)
         collapsedQuota[id] = mode;
@@ -8812,7 +8601,7 @@ var markExplicitProvider = (selection, providerId) => ({ ...selection, explicitP
 var markExplicitWindow = (selection, providerId) => ({ ...selection, explicitWindowSelections: addUnique(selection.explicitWindowSelections, providerId) });
 
 // src/service/settings.ts
-var isRecord4 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+var isRecord3 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 var ALLOWED_FIELDS = new Set([
   "saved",
   "providers",
@@ -8854,12 +8643,12 @@ class SettingsService {
   writeChain = Promise.resolve();
   constructor(dataDir) {
     this.dataDir = dataDir;
-    this.file = path3.join(dataDir, "display.json");
+    this.file = path2.join(dataDir, "display.json");
   }
   async load() {
     try {
-      const parsed = JSON.parse(await readFile3(this.file, "utf8"));
-      if (!isRecord4(parsed))
+      const parsed = JSON.parse(await readFile2(this.file, "utf8"));
+      if (!isRecord3(parsed))
         return;
       const revision = typeof parsed.revision === "number" && Number.isInteger(parsed.revision) && parsed.revision >= 0 ? parsed.revision : 0;
       this.data = {
@@ -8873,13 +8662,13 @@ class SettingsService {
     return structuredClone(this.data);
   }
   async patch(input) {
-    if (!isRecord4(input))
+    if (!isRecord3(input))
       return { status: 400, message: "Body must be a JSON object." };
     const expectedRevision = input.expectedRevision;
     if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
       return { status: 400, message: "expectedRevision must be a nonnegative integer." };
     }
-    if (!isRecord4(input.changes) || Object.keys(input.changes).length === 0) {
+    if (!isRecord3(input.changes) || Object.keys(input.changes).length === 0) {
       return { status: 400, message: "changes must be a nonempty object." };
     }
     if (expectedRevision !== this.data.revision) {
@@ -8913,7 +8702,7 @@ class SettingsService {
       }
     }
     if (changes.providerVisibility !== undefined) {
-      if (!isRecord4(changes.providerVisibility)) {
+      if (!isRecord3(changes.providerVisibility)) {
         return { status: 400, message: "providerVisibility must be an object." };
       }
       const providers = new Set(next.providers);
@@ -8933,7 +8722,7 @@ class SettingsService {
       if (changes[field] === undefined)
         continue;
       const selections = changes[field];
-      if (!isRecord4(selections))
+      if (!isRecord3(selections))
         return { status: 400, message: `${field} must be an object.` };
       for (const [id, list] of Object.entries(selections)) {
         const windows = stringList2(list);
@@ -8953,7 +8742,7 @@ class SettingsService {
       next.providerOrder = order;
     }
     if (changes.collapsedProviders !== undefined) {
-      if (!isRecord4(changes.collapsedProviders)) {
+      if (!isRecord3(changes.collapsedProviders)) {
         return { status: 400, message: "collapsedProviders must be an object." };
       }
       const collapsed = new Set(next.collapsedProviders);
@@ -8969,7 +8758,7 @@ class SettingsService {
       next.collapsedProviders = [...collapsed];
     }
     if (changes.collapsedQuota !== undefined) {
-      if (!isRecord4(changes.collapsedQuota)) {
+      if (!isRecord3(changes.collapsedQuota)) {
         return { status: 400, message: "collapsedQuota must be an object." };
       }
       next.collapsedQuota = { ...next.collapsedQuota };
@@ -9018,10 +8807,10 @@ class SettingsService {
   }
   save() {
     const write = async () => {
-      await mkdir3(this.dataDir, { recursive: true });
-      const temp = `${this.file}.${process.pid}.${randomUUID3()}.tmp`;
-      await writeFile3(temp, JSON.stringify(this.data, null, 2), { mode: 384 });
-      await rename3(temp, this.file);
+      await mkdir2(this.dataDir, { recursive: true });
+      const temp = `${this.file}.${process.pid}.${randomUUID2()}.tmp`;
+      await writeFile2(temp, JSON.stringify(this.data, null, 2), { mode: 384 });
+      await rename2(temp, this.file);
     };
     this.writeChain = this.writeChain.then(write, write);
     return this.writeChain;
@@ -9029,883 +8818,55 @@ class SettingsService {
 }
 
 // src/service/snapshot.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
-import { mkdir as mkdir4, readFile as readFile4, rename as rename4, writeFile as writeFile4 } from "node:fs/promises";
-import path4 from "node:path";
-
-// src/core/http-error.ts
-class HttpError extends Error {
-  code;
-  status;
-  retryAt;
-  constructor(code, message, status, retryAt) {
-    super(message);
-    this.name = "HttpError";
-    this.code = code;
-    this.status = status;
-    this.retryAt = retryAt;
-  }
-}
-var parseRetryAt = (value, now) => {
-  if (!value)
-    return;
-  const raw = Array.isArray(value) ? value[0] : value;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds))
-    return new Date(now + seconds * 1000).toISOString();
-  const date = Date.parse(raw);
-  return Number.isFinite(date) ? new Date(date).toISOString() : undefined;
-};
-var effectiveTimeout = (options, now, fallbackMs = 1e4) => {
-  const own = options.timeoutMs ?? fallbackMs;
-  if (options.deadlineAt === undefined)
-    return own;
-  return Math.max(0, Math.min(own, options.deadlineAt - now));
-};
-
-// src/providers/parse.ts
-var asRecord = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;
-var asNumber = (value) => {
-  const number = typeof value === "string" ? Number(value) : value;
-  return typeof number === "number" && Number.isFinite(number) ? number : null;
-};
-var asString = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
-var asArray = (value) => Array.isArray(value) ? value : [];
-function bad(message) {
-  throw new HttpError("bad_response", message);
-}
-var toIso = (value) => {
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-  }
-  if (typeof value === "number" && Number.isFinite(value)) {
-    const ms = value > 10000000000 ? value : value * 1000;
-    return new Date(ms).toISOString();
-  }
-  return null;
-};
-
-// src/providers/custom.ts
-var MAX_ITEMS = 20;
-var endpointOf = (connection) => {
-  if (!connection.endpoint)
-    bad("The custom provider has no endpoint.");
-  const parsed = (() => {
-    try {
-      return new URL(connection.endpoint);
-    } catch {
-      return null;
-    }
-  })();
-  if (!parsed)
-    bad("The custom endpoint is not a valid URL.");
-  if (parsed.protocol !== "https:")
-    bad("The custom endpoint must use HTTPS.");
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    bad("The custom endpoint must not contain credentials, a query, or a fragment.");
-  }
-  return parsed;
-};
-var parseWindow = (value) => {
-  const entry = asRecord(value);
-  if (!entry)
-    bad("A custom window is not an object.");
-  const id = asString(entry.id);
-  const label = asString(entry.label);
-  const remaining = asNumber(entry.remainingPercent);
-  const resetAt = asString(entry.resetAt);
-  const duration = asNumber(entry.durationSeconds);
-  if (!id || !label)
-    bad("A custom window needs an id and label.");
-  if (remaining === null || remaining < 0 || remaining > 100)
-    bad("remainingPercent must be 0–100.");
-  if (!resetAt || !Number.isFinite(Date.parse(resetAt)))
-    bad("A custom window needs a valid resetAt.");
-  if (duration !== null && duration <= 0)
-    bad("durationSeconds must be positive.");
-  const window = {
-    id,
-    label,
-    remainingPercent: remaining,
-    resetAt: new Date(resetAt).toISOString()
-  };
-  if (duration !== null)
-    window.durationSeconds = duration;
-  return window;
-};
-var parseCap = (value) => {
-  const entry = asRecord(value);
-  if (!entry)
-    bad("A custom cap is not an object.");
-  const id = asString(entry.id);
-  const label = asString(entry.label);
-  const used = asNumber(entry.used);
-  const limit = asNumber(entry.limit);
-  const unit = asString(entry.unit);
-  if (!id || !label || !unit)
-    bad("A custom cap needs id, label, and unit.");
-  if (used === null || used < 0)
-    bad("A custom cap needs used >= 0.");
-  if (limit === null || limit <= 0)
-    bad("A custom cap needs limit > 0.");
-  return { id, label, used, limit, unit };
-};
-var parseBalance = (value) => {
-  const entry = asRecord(value);
-  if (!entry)
-    bad("A custom balance is not an object.");
-  const id = asString(entry.id);
-  const label = asString(entry.label);
-  const amount = asNumber(entry.value);
-  const unit = asString(entry.unit);
-  if (!id || !label || !unit)
-    bad("A custom balance needs id, label, and unit.");
-  if (amount === null)
-    bad("A custom balance needs a numeric value.");
-  return { id, label, value: amount, unit };
-};
-var parsePayload = (value) => {
-  const payload = asRecord(value);
-  if (!payload || payload.version !== 1)
-    bad("The custom provider must return openchamber-quota-v1.");
-  const windows = asArray(payload.windows);
-  const caps = asArray(payload.caps);
-  const balances = asArray(payload.balances);
-  if (windows.length > MAX_ITEMS || caps.length > MAX_ITEMS || balances.length > MAX_ITEMS) {
-    bad("The custom provider returned too many items.");
-  }
-  if (!windows.length && !caps.length && !balances.length) {
-    bad("The custom provider returned no windows, caps, or balances.");
-  }
-  return {
-    windows: windows.map(parseWindow),
-    caps: caps.map(parseCap),
-    balances: balances.map(parseBalance)
-  };
-};
-var customAdapter = {
-  kind: "custom",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const endpoint = endpointOf(connection);
-    const apiKey = connection.secret.apiKey;
-    if (!apiKey)
-      throw new HttpError("not_configured", "The custom provider has no key.");
-    const response = await context.requestJson(endpoint.toString(), {
-      headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal,
-      maxBytes: 65536
-    });
-    if (response.contentType && !response.contentType.toLowerCase().includes("application/json")) {
-      bad("The custom provider must return application/json.");
-    }
-    return parsePayload(response.body);
-  }
-};
-
-// src/providers/codex.ts
-var labelFor = (seconds) => {
-  if (!seconds)
-    return "Limit";
-  if (seconds <= 6 * 3600)
-    return "5h";
-  if (seconds <= 8 * 86400)
-    return "7d";
-  if (seconds <= 32 * 86400)
-    return "30d";
-  return `${Math.round(seconds / 86400)}d`;
-};
-var resetAtFor = (entry, now) => {
-  const direct = toIso(entry.reset_at);
-  if (direct)
-    return direct;
-  const after = asNumber(entry.reset_after_seconds);
-  return after !== null && after > 0 ? new Date(now + after * 1000).toISOString() : null;
-};
-var parseWindow2 = (value, index, now) => {
-  const entry = asRecord(value);
-  if (!entry)
-    return null;
-  const used = asNumber(entry.used_percent);
-  const resetAt = resetAtFor(entry, now);
-  const seconds = asNumber(entry.limit_window_seconds);
-  const window = {
-    id: `window-${index}`,
-    label: labelFor(seconds)
-  };
-  if (used === null || !resetAt) {
-    window.error = {
-      code: "bad_response",
-      message: used === null ? "Usage unavailable." : "Reset time unavailable."
-    };
-    return window;
-  }
-  window.remainingPercent = Math.min(100, Math.max(0, 100 - used));
-  window.resetAt = resetAt;
-  if (seconds !== null && seconds > 0)
-    window.durationSeconds = seconds;
-  return window;
-};
-var codexAdapter = {
-  kind: "codex",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const accessToken = connection.secret.accessToken;
-    const accountId = connection.secret.accountId;
-    if (!accessToken) {
-      throw new HttpError("not_configured", "Sign in to OpenAI in OpenCode. API keys cannot read ChatGPT quota.");
-    }
-    if (!accountId) {
-      throw new HttpError("not_configured", "OpenAI needs an account id. Sign in to OpenAI in OpenCode, then refresh.");
-    }
-    const headers = {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
-      "ChatGPT-Account-Id": accountId,
-      "User-Agent": "OpenChamber quota display"
-    };
-    const response = await context.requestJson("https://chatgpt.com/backend-api/wham/usage", {
-      headers,
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal
-    }).catch((error) => {
-      if (error instanceof HttpError && error.code === "auth") {
-        throw new HttpError("auth", "OpenAI rejected the sign-in. Sign in again in OpenCode, then refresh.");
-      }
-      throw error;
-    });
-    const body = asRecord(response.body) ?? {};
-    const rateLimit = asRecord(body.rate_limit) ?? {};
-    const now = context.now();
-    const windows = [];
-    for (const [index, key] of ["primary_window", "secondary_window"].entries()) {
-      const window = parseWindow2(rateLimit[key], index, now);
-      if (window)
-        windows.push(window);
-    }
-    const monthlySeconds = 2628000;
-    const spend = asRecord(body.spend_control);
-    const individualLimit = asRecord(spend?.individual_limit);
-    const remaining = asNumber(individualLimit?.remaining_percent);
-    const spendReset = individualLimit ? resetAtFor(individualLimit, now) : null;
-    if (!windows.some((window) => window.durationSeconds === monthlySeconds) && remaining !== null && spendReset) {
-      windows.push({
-        id: "spend-monthly",
-        label: "30d",
-        remainingPercent: Math.min(100, Math.max(0, remaining)),
-        resetAt: spendReset,
-        durationSeconds: monthlySeconds
-      });
-    }
-    const balances = [];
-    const credits = asRecord(body.credits);
-    const balance = asNumber(credits?.balance);
-    if (credits?.has_credits === true && balance !== null) {
-      balances.push({ id: "credits", label: "Credits", value: balance, unit: "credits" });
-    }
-    if (!windows.length && !balances.length) {
-      throw new HttpError("bad_response", "Codex returned no usable quota data.");
-    }
-    return { windows, caps: [], balances };
-  }
-};
-
-// src/providers/exa.ts
-var exaAdapter = {
-  kind: "exa",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const apiKey = connection.secret.apiKey;
-    if (!apiKey)
-      throw new HttpError("not_configured", "Sign in to Exa in OpenCode.");
-    const response = await context.requestJson("https://admin-api.exa.ai/team-management/credits", {
-      headers: {
-        Accept: "application/json",
-        "x-api-key": apiKey,
-        "User-Agent": "OpenChamber quota display"
-      },
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal
-    }).catch((error) => {
-      if (error instanceof HttpError && error.code === "auth") {
-        throw new HttpError("auth", "Exa needs a Team Management service key in OpenCode to read credits.");
-      }
-      throw error;
-    });
-    const body = asRecord(response.body) ?? {};
-    const credits = asNumber(body.credits_usd);
-    if (credits === null) {
-      throw new HttpError("bad_response", "Exa returned no credit balance.");
-    }
-    const balances = [
-      { id: "credits", label: "Credits", value: credits, unit: "USD" }
-    ];
-    const expiring = asArray(body.expiring_credits);
-    expiring.forEach((entry, index) => {
-      const record = asRecord(entry);
-      const amount = asNumber(record?.amount_usd);
-      if (amount === null || amount <= 0)
-        return;
-      balances.push({
-        id: `expiring-${index}`,
-        label: "Expiring credits",
-        value: amount,
-        unit: "USD"
-      });
-    });
-    return { windows: [], caps: [], balances };
-  }
-};
-
-// src/providers/opencode-go.ts
-var FIELDS = [
-  { key: "rolling", consoleKey: "fiveHour", label: "5h", seconds: 5 * 3600 },
-  { key: "weekly", consoleKey: "week", label: "7d", seconds: 7 * 86400 },
-  { key: "monthly", consoleKey: "month", label: "30d", seconds: 30 * 86400 }
-];
-var CONSOLE_PRODUCTS = new Set(["go", "go-plus", "go-teams"]);
-var remainingPercent = (usedPercent) => Math.min(100, Math.max(0, 100 - usedPercent));
-var parseConsoleWindows = (payload) => {
-  const body = asRecord(payload);
-  if (typeof body?.product !== "string" || !CONSOLE_PRODUCTS.has(body.product))
-    return [];
-  const meters = asRecord(asRecord(body.access)?.meters);
-  const windows = [];
-  for (const field of FIELDS) {
-    const entry = asRecord(meters?.[field.consoleKey]);
-    const used = asNumber(entry?.usedMicroCents);
-    const limit = asNumber(entry?.limitMicroCents);
-    const resetAt = toIso(entry?.resetsAt);
-    if (used === null || used < 0 || limit === null || limit <= 0 || !resetAt)
-      continue;
-    windows.push({
-      id: field.key,
-      label: field.label,
-      remainingPercent: remainingPercent(used / limit * 100),
-      resetAt,
-      durationSeconds: field.seconds
-    });
-  }
-  return windows;
-};
-var openCodeGoAdapter = {
-  kind: "opencode-go",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const token = connection.secret.apiKey ?? connection.secret.accessToken;
-    if (!token)
-      throw new HttpError("not_configured", "Sign in to OpenCode Go in OpenCode.");
-    const requestOptions = {
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        "x-opencode-session": "openchamber-quota",
-        "User-Agent": "OpenChamber quota display"
-      },
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal
-    };
-    let consoleWindows = [];
-    try {
-      const status = await context.requestJson("https://opencode.ai/console/api/go/status", requestOptions);
-      consoleWindows = parseConsoleWindows(status.body);
-    } catch (error) {
-      if (error instanceof HttpError && error.code === "rate_limited")
-        throw error;
-    }
-    if (consoleWindows.length === FIELDS.length) {
-      return { windows: consoleWindows, caps: [], balances: [] };
-    }
-    let usage = null;
-    try {
-      const response = await context.requestJson("https://opencode.ai/zen/go/v1/usage", requestOptions);
-      usage = asRecord(asRecord(response.body)?.usage);
-    } catch (error) {
-      if (!consoleWindows.length || error instanceof HttpError && error.code === "rate_limited") {
-        throw error;
-      }
-    }
-    const windows = [];
-    for (const field of FIELDS) {
-      const consoleWindow = consoleWindows.find((window) => window.id === field.key);
-      if (consoleWindow) {
-        windows.push(consoleWindow);
-        continue;
-      }
-      const entry = asRecord(usage?.[field.key]);
-      if (!entry)
-        continue;
-      const used = asNumber(entry.percent);
-      const resetAt = toIso(entry.resetsAt);
-      if (used === null || !resetAt) {
-        windows.push({
-          id: field.key,
-          label: field.label,
-          error: {
-            code: "bad_response",
-            message: used === null ? "Usage unavailable." : "Reset time unavailable."
-          }
-        });
-        continue;
-      }
-      windows.push({
-        id: field.key,
-        label: field.label,
-        remainingPercent: remainingPercent(used),
-        resetAt,
-        durationSeconds: field.seconds
-      });
-    }
-    if (!windows.length)
-      throw new HttpError("bad_response", "OpenCode Go returned no usable windows.");
-    return { windows, caps: [], balances: [] };
-  }
-};
-
-// src/providers/opencode-zen.ts
-var MICRO_CENTS_PER_DOLLAR = 1e8;
-var usd = (microCents) => microCents / MICRO_CENTS_PER_DOLLAR;
-var openCodeZenAdapter = {
-  kind: "opencode-zen",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const token = connection.secret.apiKey ?? connection.secret.accessToken;
-    if (!token)
-      throw new HttpError("not_configured", "Sign in to OpenCode Zen in OpenCode.");
-    const headers = {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "x-opencode-session": "openchamber-quota",
-      "User-Agent": "OpenChamber quota display"
-    };
-    const orgId = connection.secret.accountId;
-    if (orgId)
-      headers["x-org-id"] = orgId;
-    const requestOptions = {
-      headers,
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal
-    };
-    const usage = await context.requestJson("https://opencode.ai/console/api/usage/models?range=30d&page=1&pageSize=50", requestOptions);
-    const usageBody = asRecord(usage.body) ?? {};
-    const requests = asNumber(usageBody.requests);
-    const balances = requests !== null && requests >= 0 ? [{ id: "requests", label: "Requests (30d)", value: requests, unit: "requests" }] : [];
-    let caps = [];
-    try {
-      const budgets = await context.requestJson("https://opencode.ai/console/api/budgets/service-accounts/status", requestOptions);
-      const rows = asArray(budgets.body);
-      caps = rows.flatMap((row, index) => {
-        const entry = asRecord(row);
-        if (!entry)
-          return [];
-        const spent = asNumber(entry.spentMicroCents);
-        const limit = asNumber(entry.limitMicroCents);
-        if (spent === null || limit === null || limit <= 0)
-          return [];
-        const name = (asString(entry.name) ?? `Budget ${index + 1}`).slice(0, 40);
-        return [{ id: `budget-${index}`, label: name, used: usd(spent), limit: usd(limit), unit: "USD" }];
-      });
-    } catch (error) {
-      if (error instanceof HttpError && error.code === "rate_limited")
-        throw error;
-      if (balances.length === 0)
-        throw error;
-    }
-    if (balances.length === 0 && caps.length === 0) {
-      throw new HttpError("bad_response", "OpenCode Zen returned no usable quota data.");
-    }
-    return { windows: [], caps, balances };
-  }
-};
-
-// src/providers/openrouter.ts
-var PERIOD_SECONDS = {
-  daily: 86400,
-  weekly: 604800
-};
-var calendarPeriod = (period, now) => {
-  if (period === "daily") {
-    const date = new Date(now);
-    const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
-    return { resetAt: new Date(next).toISOString(), seconds: PERIOD_SECONDS.daily };
-  }
-  if (period === "weekly") {
-    const date = new Date(now);
-    const day = date.getUTCDay();
-    const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + ((8 - day) % 7 || 7));
-    return { resetAt: new Date(next).toISOString(), seconds: PERIOD_SECONDS.weekly };
-  }
-  if (period === "monthly") {
-    const date = new Date(now);
-    const first = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
-    const previous = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
-    return {
-      resetAt: new Date(first).toISOString(),
-      seconds: Math.round((first - previous) / 1000)
-    };
-  }
-  return null;
-};
-var openRouterAdapter = {
-  kind: "openrouter",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const token = connection.secret.apiKey ?? connection.secret.accessToken;
-    if (!token)
-      throw new HttpError("not_configured", "OpenRouter has no API key.");
-    const response = await context.requestJson("https://openrouter.ai/api/v1/key", {
-      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal
-    });
-    const body = asRecord(response.body) ?? {};
-    const data = asRecord(body.data) ?? body;
-    const limit = asNumber(data.limit);
-    const remaining = asNumber(data.limit_remaining);
-    const usageMonthly = asNumber(data.usage_monthly);
-    const resetPeriod = asString(data.limit_reset);
-    if (limit !== null && limit > 0) {
-      const period = resetPeriod ? calendarPeriod(resetPeriod, context.now()) : null;
-      const label = resetPeriod === "daily" ? "1d" : resetPeriod === "weekly" ? "7d" : "30d";
-      if (period) {
-        if (remaining === null) {
-          return {
-            windows: [
-              {
-                id: "limit",
-                label,
-                resetAt: period.resetAt,
-                durationSeconds: period.seconds,
-                error: { code: "bad_response", message: "Remaining limit unavailable." }
-              }
-            ],
-            caps: [],
-            balances: []
-          };
-        }
-        return {
-          windows: [
-            {
-              id: "limit",
-              label,
-              remainingPercent: Math.min(100, Math.max(0, remaining / limit * 100)),
-              resetAt: period.resetAt,
-              durationSeconds: period.seconds
-            }
-          ],
-          caps: [],
-          balances: []
-        };
-      }
-      if (remaining !== null) {
-        return {
-          windows: [],
-          caps: [
-            {
-              id: "limit",
-              label: "Key limit",
-              used: Math.max(0, limit - remaining),
-              limit,
-              unit: "USD"
-            }
-          ],
-          balances: []
-        };
-      }
-    }
-    const balances = [];
-    if (usageMonthly !== null) {
-      balances.push({ id: "monthly-spend", label: "Monthly spend", value: usageMonthly, unit: "USD" });
-    }
-    return { windows: [], caps: [], balances };
-  }
-};
-
-// src/providers/tavily.ts
-var monthPeriod = (now) => {
-  const date = new Date(now);
-  const first = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
-  const previous = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
-  return {
-    resetAt: new Date(first).toISOString(),
-    seconds: Math.round((first - previous) / 1000)
-  };
-};
-var monthlyWindow = (id, label, used, limit, unit, now) => {
-  const period = monthPeriod(now);
-  return {
-    id,
-    label,
-    remainingPercent: Math.min(100, Math.max(0, (limit - used) / limit * 100)),
-    resetAt: period.resetAt,
-    durationSeconds: period.seconds,
-    used: { value: used, unit },
-    limit: { value: limit, unit }
-  };
-};
-var tavilyAdapter = {
-  kind: "tavily",
-  minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
-  fetch: async (connection, context) => {
-    const apiKey = connection.secret.apiKey;
-    if (!apiKey)
-      throw new HttpError("not_configured", "Tavily has no API key.");
-    const response = await context.requestJson("https://api.tavily.com/usage", {
-      headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
-      timeoutMs: 1e4,
-      deadlineAt: context.deadlineAt,
-      signal: context.signal
-    });
-    const body = asRecord(response.body) ?? {};
-    const key = asRecord(body.key) ?? {};
-    const account = asRecord(body.account) ?? {};
-    const windows = [];
-    const balances = [];
-    const now = context.now();
-    const planLimit = asNumber(account.plan_limit);
-    const planUsage = asNumber(account.plan_usage);
-    if (planLimit !== null && planLimit > 0 && planUsage !== null && planUsage >= 0) {
-      windows.push(monthlyWindow("plan", "Credits", planUsage, planLimit, "credits", now));
-    }
-    const keyLimit = asNumber(key.limit);
-    const keyUsage = asNumber(key.usage);
-    if (keyLimit !== null && keyLimit > 0 && keyUsage !== null && keyUsage >= 0) {
-      windows.push(monthlyWindow("key", "Key", keyUsage, keyLimit, "credits", now));
-    }
-    const paygoLimit = asNumber(account.paygo_limit);
-    const paygoUsage = asNumber(account.paygo_usage);
-    if (paygoLimit !== null && paygoLimit > 0 && paygoUsage !== null && paygoUsage >= 0) {
-      windows.push(monthlyWindow("paygo", "PAYG", paygoUsage, paygoLimit, "units", now));
-    } else if (paygoUsage !== null) {
-      balances.push({ id: "paygo-used", label: "Pay-as-you-go used", value: paygoUsage, unit: "units" });
-    }
-    return { windows, caps: [], balances };
-  }
-};
-
-// src/providers/index.ts
-var ADAPTERS = {
-  custom: customAdapter,
-  codex: codexAdapter,
-  exa: exaAdapter,
-  "opencode-go": openCodeGoAdapter,
-  "opencode-zen": openCodeZenAdapter,
-  openrouter: openRouterAdapter,
-  tavily: tavilyAdapter
-};
-
-// src/providers/validate.ts
-var MAX_ID = 80;
-var MAX_LABEL = 40;
-var MAX_UNIT = 16;
-var text = (value, max) => typeof value === "string" && value.length >= 1 && value.length <= max;
-var amount = (value) => value === undefined || Number.isFinite(value.value) && text(value.unit, MAX_UNIT);
-var error = (value) => text(value.message, 200) && ["not_configured", "auth", "rate_limited", "timeout", "network", "bad_response", "provider_error"].includes(value.code) && (value.retryAt === undefined || Number.isFinite(Date.parse(value.retryAt)));
-var window = (value) => {
-  if (!text(value.id, MAX_ID) || !text(value.label, MAX_LABEL))
-    return false;
-  if (value.error !== undefined)
-    return error(value.error);
-  if (typeof value.remainingPercent !== "number" || !Number.isFinite(value.remainingPercent))
-    return false;
-  if (value.remainingPercent < 0 || value.remainingPercent > 100)
-    return false;
-  if (!value.resetAt || !Number.isFinite(Date.parse(value.resetAt)))
-    return false;
-  if (value.durationSeconds !== undefined && (!Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0)) {
-    return false;
-  }
-  return amount(value.used) && amount(value.limit);
-};
-var cap = (value) => text(value.id, MAX_ID) && text(value.label, MAX_LABEL) && Number.isFinite(value.used) && value.used >= 0 && Number.isFinite(value.limit) && value.limit > 0 && text(value.unit, MAX_UNIT);
-var balance = (value) => text(value.id, MAX_ID) && text(value.label, MAX_LABEL) && Number.isFinite(value.value) && text(value.unit, MAX_UNIT);
-var assertAdapterResult = (result) => {
-  if (!Array.isArray(result.windows) || !Array.isArray(result.caps) || !Array.isArray(result.balances) || !result.windows.every(window) || !result.caps.every(cap) || !result.balances.every(balance)) {
-    throw new HttpError("bad_response", "The provider returned invalid quota data.");
-  }
-};
-
-// src/service/http.ts
-import https from "node:https";
-var requestOnce = (url, options) => new Promise((resolve, reject) => {
-  const target = new URL(url);
-  if (target.protocol !== "https:") {
-    reject(new HttpError("network", "Only HTTPS endpoints are allowed."));
-    return;
-  }
-  if (options.signal?.aborted) {
-    reject(new HttpError("timeout", "The operation was cancelled."));
-    return;
-  }
-  const timeout = effectiveTimeout(options, Date.now());
-  if (timeout <= 0) {
-    reject(new HttpError("timeout", "The provider did not answer in time."));
-    return;
-  }
-  const request = https.request(target, {
-    method: options.method ?? "GET",
-    headers: options.headers,
-    timeout,
-    signal: options.signal
-  }, (response) => {
-    const status = response.statusCode ?? 0;
-    if (status >= 300 && status < 400) {
-      response.resume();
-      reject(new HttpError("bad_response", "The provider redirected the request."));
-      return;
-    }
-    const chunks = [];
-    let size = 0;
-    response.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > (options.maxBytes ?? 65536)) {
-        request.destroy();
-        reject(new HttpError("bad_response", "The provider response is too large."));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    response.on("end", () => {
-      if (status === 401 || status === 403) {
-        reject(new HttpError("auth", "The provider rejected the credential.", status));
-        return;
-      }
-      if (status === 429) {
-        reject(new HttpError("rate_limited", "Rate limited.", status, parseRetryAt(response.headers["retry-after"], Date.now())));
-        return;
-      }
-      if (status < 200 || status >= 300) {
-        reject(new HttpError("provider_error", `The provider returned HTTP ${status}.`, status));
-        return;
-      }
-      const text = Buffer.concat(chunks).toString("utf8");
-      try {
-        resolve({
-          status,
-          body: text ? JSON.parse(text) : null,
-          contentType: response.headers["content-type"]
-        });
-      } catch {
-        reject(new HttpError("bad_response", "The provider returned invalid JSON.", status));
-      }
-    });
-  });
-  request.on("timeout", () => {
-    request.destroy();
-    reject(new HttpError("timeout", "The provider did not answer in time."));
-  });
-  request.on("error", (error) => {
-    if (error instanceof HttpError)
-      reject(error);
-    else if (options.signal?.aborted)
-      reject(new HttpError("timeout", "The operation was cancelled."));
-    else
-      reject(new HttpError("network", "Could not reach the provider."));
-  });
-  if (options.body)
-    request.write(options.body);
-  request.end();
-});
-var requestJson = (url, options = {}) => requestOnce(url, options);
-
-// src/service/snapshot.ts
-var emptyProvider = (connection) => ({
-  connectionId: connection.id,
-  kind: connection.kind,
-  label: connection.label,
-  state: "loading",
-  windows: [],
-  caps: [],
-  balances: [],
-  refreshing: false
-});
-var toQuotaError = (error) => {
-  if (error instanceof HttpError) {
-    return {
-      code: error.code,
-      message: sanitizeMessage(error.message),
-      ...error.retryAt ? { retryAt: error.retryAt } : {}
-    };
-  }
-  return { code: "provider_error", message: "The provider request failed." };
-};
-var transient2 = (error) => !["auth", "not_configured"].includes(error.code);
-
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { mkdir as mkdir3, readFile as readFile3, rename as rename3, writeFile as writeFile3 } from "node:fs/promises";
+import path3 from "node:path";
 class SnapshotService {
   deps;
   providers = new Map;
   lastSuccess = new Map;
-  retryTimers = new Map;
   generatedAt = new Date(0).toISOString();
   now;
   bridge;
   bridgeConnected = false;
   cacheWrites = Promise.resolve();
-  serviceTimer = null;
   constructor(deps) {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.bridge = deps.bridge ?? new BridgeService({ serverId: serverIdFor(deps.dataDir), now: this.now });
   }
-  get settings() {
-    return this.deps.settings;
-  }
-  start() {
-    if (this.serviceTimer !== null)
-      return;
-    this.serviceTimer = setInterval(() => void this.refreshServiceProviders().catch(() => {
-      return;
-    }), BridgeTiming.fetchIntervalMs);
-    this.serviceTimer.unref?.();
-  }
-  stop() {
-    if (this.serviceTimer !== null)
-      clearInterval(this.serviceTimer);
-    this.serviceTimer = null;
-  }
   async loadCache() {
     try {
-      const cached = JSON.parse(await readFile4(path4.join(this.deps.dataDir, "cache.json"), "utf8"));
+      const cached = JSON.parse(await readFile3(path3.join(this.deps.dataDir, "cache.json"), "utf8"));
+      const providers = Array.isArray(cached.providers) ? cached.providers.filter((provider) => provider && isBridgeConnectionId(provider.connectionId)) : [];
       if (!validateSnapshot({
         version: cached.version,
         generatedAt: cached.generatedAt,
-        providers: cached.providers
+        providers
       })) {
         return;
       }
       this.generatedAt = cached.generatedAt;
-      this.bridgeConnected = cached.bridgeConnected === true || Object.keys(cached.lastSuccess ?? {}).some(isBridgeConnectionId) || cached.providers.some((provider) => isBridgeConnectionId(provider.connectionId) && provider.fetchedAt);
+      this.bridgeConnected = cached.bridgeConnected === true || Object.keys(cached.lastSuccess ?? {}).some(isBridgeConnectionId) || providers.some((provider) => provider.fetchedAt);
       this.bridge.restorePublication(cached.bridgePublication);
-      for (const provider of cached.providers) {
-        this.providers.set(provider.connectionId, isBridgeConnectionId(provider.connectionId) && provider.state === "ok" && provider.fetchedAt ? {
-          ...provider,
-          error: { code: "provider_error", message: bridgeUnavailableMessage }
-        } : provider);
-      }
       const success = (provider) => ({
         ...structuredClone(provider),
         error: undefined
       });
-      if (cached.lastSuccess && typeof cached.lastSuccess === "object") {
-        for (const [id, provider] of Object.entries(cached.lastSuccess)) {
-          this.lastSuccess.set(id, success(provider));
-        }
-      } else {
-        for (const provider of cached.providers) {
-          if (provider.state === "ok" && provider.fetchedAt) {
-            this.lastSuccess.set(provider.connectionId, success(provider));
-          }
+      for (const [id, provider] of Object.entries(cached.lastSuccess ?? {})) {
+        if (!isBridgeConnectionId(id))
+          continue;
+        this.lastSuccess.set(id, success(provider));
+      }
+      for (const provider of providers) {
+        this.providers.set(provider.connectionId, provider.state === "ok" && provider.fetchedAt ? {
+          ...provider,
+          error: { code: "provider_error", message: bridgeUnavailableMessage }
+        } : provider);
+        if (!cached.lastSuccess && provider.state === "ok" && provider.fetchedAt) {
+          this.lastSuccess.set(provider.connectionId, success(provider));
         }
       }
-      this.deps.scheduler.importState(cached.scheduler);
       this.ensureBridgeProviders();
     } catch {}
   }
@@ -9917,26 +8878,6 @@ class SnapshotService {
       this.providers.set(row.connectionId, success ? structuredClone(success) : notConfiguredEntry(row));
     }
   }
-  context(deadlineAt, signal) {
-    return {
-      now: this.now,
-      requestJson: this.deps.requestJson ?? requestJson,
-      dataDir: this.deps.dataDir,
-      deadlineAt,
-      signal
-    };
-  }
-  snapshotFor(connection) {
-    const current = this.providers.get(connection.id);
-    if (current) {
-      current.kind = connection.kind;
-      current.label = connection.label;
-      return current;
-    }
-    const created = emptyProvider(connection);
-    this.providers.set(connection.id, created);
-    return created;
-  }
   bridgeProviders() {
     this.ensureBridgeProviders();
     return BRIDGE_PROVIDERS.map((row) => structuredClone(this.providers.get(row.connectionId)));
@@ -9946,17 +8887,8 @@ class SnapshotService {
     if (this.bridge.isExpired()) {
       this.markUnavailable(bridgeUnavailableMessage);
     }
-    const connections = this.deps.store.list();
-    const ids = new Set(connections.map((connection) => connection.id));
-    for (const id of this.providers.keys()) {
-      if (ids.has(id) || BRIDGE_PROVIDERS.some((row) => row.connectionId === id))
-        continue;
-      this.providers.delete(id);
-      this.lastSuccess.delete(id);
-      this.clearRetry(id);
-    }
     const pending = this.bridge.pending();
-    const bridgeEntries = BRIDGE_PROVIDERS.map((row) => {
+    const providers = BRIDGE_PROVIDERS.map((row) => {
       const entry = this.providers.get(row.connectionId);
       const current = entry.refreshing === pending ? entry : { ...entry, refreshing: pending };
       if (current.state === "ok" && !current.error && isStaleSample(current, this.now())) {
@@ -9970,16 +8902,10 @@ class SnapshotService {
       }
       return current;
     });
-    const serviceEntries = connections.map((connection) => {
-      const entry = this.snapshotFor(connection);
-      if (entry.state === "loading")
-        this.startRefresh(connection.id);
-      return entry;
-    });
     return {
       version: 1,
       generatedAt: this.generatedAt,
-      providers: [...serviceEntries, ...bridgeEntries]
+      providers
     };
   }
   async refreshAll() {
@@ -9987,119 +8913,7 @@ class SnapshotService {
     if (this.bridge.isExpired())
       this.markUnavailable(bridgeUnavailableMessage);
     this.markPending(true);
-    this.refreshServiceProviders(true).catch(() => {
-      return;
-    });
     return request;
-  }
-  async refreshAllAndWait() {
-    const request = this.bridge.admit();
-    if (this.bridge.isExpired())
-      this.markUnavailable(bridgeUnavailableMessage);
-    this.markPending(true);
-    await this.refreshServiceProviders(true);
-    return request;
-  }
-  async refreshServiceProviders(manual = false) {
-    await Promise.all(this.deps.store.entries().map((entry) => this.refreshOne(entry, manual)));
-    this.generatedAt = new Date(this.now()).toISOString();
-    await this.saveCache();
-  }
-  isRefreshing(connectionId) {
-    if (connectionId)
-      return this.deps.scheduler.isRefreshing(connectionId);
-    return this.bridge.pending() || this.deps.store.entries().some((entry) => this.deps.scheduler.isRefreshing(entry.id));
-  }
-  startRefresh(connectionId) {
-    if (connectionId) {
-      const entry = this.deps.store.get(connectionId);
-      if (entry)
-        this.refreshOne(entry).catch(() => {
-          return;
-        });
-      return;
-    }
-    this.refreshAll().catch(() => {
-      return;
-    });
-  }
-  async refresh(connectionId) {
-    if (connectionId) {
-      const entry = this.deps.store.get(connectionId);
-      if (entry)
-        await this.refreshOne(entry, true);
-    } else {
-      await this.refreshAllAndWait();
-    }
-    return this.getSnapshot();
-  }
-  async refreshOne(entry, manual = false) {
-    const provider = this.snapshotFor(entry);
-    const adapter = ADAPTERS[entry.kind];
-    if (!adapter) {
-      provider.state = "error";
-      provider.error = { code: "provider_error", message: "Unsupported provider." };
-      provider.refreshing = false;
-      return;
-    }
-    const now = this.now();
-    if (!this.deps.scheduler.begin(entry.id, adapter.minIntervalMs, now, { manual })) {
-      provider.refreshing = this.deps.scheduler.isRefreshing(entry.id);
-      if (!provider.refreshing)
-        this.scheduleRetry(entry, adapter.minIntervalMs);
-      return;
-    }
-    this.clearRetry(entry.id);
-    provider.refreshing = true;
-    const controller = new AbortController;
-    const deadlineAt = now + BridgeTiming.fetchTimeoutMs;
-    const timer = setTimeout(() => controller.abort(), BridgeTiming.fetchTimeoutMs);
-    timer.unref?.();
-    try {
-      const result = await adapter.fetch(entry, this.context(deadlineAt, controller.signal));
-      assertAdapterResult(result);
-      const fresh = {
-        ...provider,
-        state: "ok",
-        windows: result.windows,
-        caps: result.caps,
-        balances: result.balances,
-        fetchedAt: new Date(this.now()).toISOString(),
-        refreshing: false,
-        error: undefined
-      };
-      this.providers.set(entry.id, fresh);
-      this.lastSuccess.set(entry.id, structuredClone(fresh));
-      this.deps.scheduler.finish(entry.id);
-    } catch (error) {
-      const quotaError = toQuotaError(error);
-      const sample = this.lastSuccess.get(entry.id);
-      if (sample && transient2(quotaError)) {
-        this.providers.set(entry.id, {
-          ...structuredClone(sample),
-          state: "ok",
-          refreshing: false,
-          error: { code: "provider_error", message: quotaError.message }
-        });
-      } else {
-        this.providers.set(entry.id, {
-          ...provider,
-          state: "error",
-          windows: [],
-          caps: [],
-          balances: [],
-          refreshing: false,
-          error: quotaError
-        });
-      }
-      const retryAt = quotaError.retryAt ? Date.parse(quotaError.retryAt) : undefined;
-      this.deps.scheduler.finish(entry.id, retryAt && Number.isFinite(retryAt) ? Math.min(retryAt, this.now() + RETRY_WAIT_MAX_MS) : undefined, true);
-    } finally {
-      clearTimeout(timer);
-      const current = this.providers.get(entry.id);
-      if (current)
-        current.refreshing = false;
-    }
   }
   markPending(pending) {
     const state = {
@@ -10144,7 +8958,7 @@ class SnapshotService {
         this.lastSuccess.delete(row.connectionId);
     }
     this.generatedAt = new Date(this.now()).toISOString();
-    await this.settings?.reconcile(this.bridgeProviders());
+    await this.deps.settings?.reconcile(this.bridgeProviders());
     await this.saveCache();
   }
   async acceptBridgeInput(input) {
@@ -10163,67 +8977,19 @@ class SnapshotService {
     }
     return this.bridge.state();
   }
-  scheduleRetry(entry, minIntervalMs) {
-    if (this.retryTimers.has(entry.id))
-      return;
-    const now = this.now();
-    const at = this.deps.scheduler.nextAllowedAt(entry.id, minIntervalMs, now);
-    const delay = Math.max(500, at - now + 250);
-    if (delay > 24 * 60 * 60 * 1000)
-      return;
-    const timer = setTimeout(() => {
-      this.retryTimers.delete(entry.id);
-      this.refreshServiceProviders().catch(() => {
-        return;
-      });
-    }, delay);
-    timer.unref?.();
-    this.retryTimers.set(entry.id, timer);
-  }
-  clearRetry(id) {
-    const timer = this.retryTimers.get(id);
-    if (!timer)
-      return;
-    clearTimeout(timer);
-    this.retryTimers.delete(id);
-  }
-  async testConnection(id) {
-    const entry = this.deps.store.get(id);
-    if (!entry)
-      return { ok: false, error: { code: "not_configured", message: "No connection." } };
-    const adapter = ADAPTERS[entry.kind];
-    if (!adapter)
-      return { ok: false, error: { code: "provider_error", message: "Unsupported provider." } };
-    const controller = new AbortController;
-    const timer = setTimeout(() => controller.abort(), BridgeTiming.fetchTimeoutMs);
-    timer.unref?.();
-    try {
-      assertAdapterResult(await adapter.fetch(entry, this.context(this.now() + BridgeTiming.fetchTimeoutMs, controller.signal)));
-      await this.deps.store.setTestResult(id, "ok");
-      return { ok: true };
-    } catch (error) {
-      const quotaError = toQuotaError(error);
-      const result = quotaError.code === "auth" ? "auth" : quotaError.code === "network" || quotaError.code === "timeout" ? "network" : quotaError.code === "bad_response" ? "bad_response" : "provider_error";
-      await this.deps.store.setTestResult(id, result);
-      return { ok: false, error: quotaError };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
   saveCache() {
     const write = async () => {
-      await mkdir4(this.deps.dataDir, { recursive: true });
-      const file = path4.join(this.deps.dataDir, "cache.json");
-      const temp = `${file}.${process.pid}.${randomUUID4()}.tmp`;
+      await mkdir3(this.deps.dataDir, { recursive: true });
+      const file = path3.join(this.deps.dataDir, "cache.json");
+      const temp = `${file}.${process.pid}.${randomUUID3()}.tmp`;
       const payload = {
         ...this.getSnapshot(),
         bridgeConnected: this.bridgeConnected,
         bridgePublication: this.bridge.lastPublication(),
-        lastSuccess: Object.fromEntries(this.lastSuccess),
-        scheduler: this.deps.scheduler.exportState()
+        lastSuccess: Object.fromEntries(this.lastSuccess)
       };
-      await writeFile4(temp, JSON.stringify(payload, null, 2), { mode: 384 });
-      await rename4(temp, file);
+      await writeFile3(temp, JSON.stringify(payload, null, 2), { mode: 384 });
+      await rename3(temp, file);
     };
     this.cacheWrites = this.cacheWrites.then(write, write);
     return this.cacheWrites;
@@ -10232,75 +8998,17 @@ class SnapshotService {
 
 // src/service/routes.ts
 var json = (status, body) => ({ status, body });
-var error2 = (status, code, message, extra) => json(status, { error: { code, message, ...extra } });
-var isRecord5 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-var isKind = (value) => typeof value === "string" && PROVIDER_KINDS.includes(value);
+var error = (status, code, message, extra) => json(status, { error: { code, message, ...extra } });
+var isRecord4 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 var readBody = (body) => {
   if (!body.trim())
     return {};
   try {
     const parsed = JSON.parse(body);
-    return isRecord5(parsed) ? parsed : null;
+    return isRecord4(parsed) ? parsed : null;
   } catch {
     return null;
   }
-};
-var validLabel = (value) => typeof value === "string" && value.trim().length >= 1 && value.trim().length <= 60 ? value.trim() : null;
-var validEndpoint = (value) => {
-  if (typeof value !== "string" || !value.trim())
-    return null;
-  try {
-    const url = new URL(value.trim());
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
-      return null;
-    }
-    return url.toString();
-  } catch {
-    return null;
-  }
-};
-var validSecret = (value) => typeof value === "string" && value.length >= 1 && value.length <= 4096 ? value : null;
-var CONNECTION_FIELDS = new Set(["kind", "label", "endpoint", "apiKey"]);
-var connectionInput = (body, existing, id) => {
-  const unknown = Object.keys(body).find((key) => !CONNECTION_FIELDS.has(key));
-  if (unknown)
-    return { error: error2(400, "bad_request", `Unknown field: ${unknown}.`) };
-  if (!isKind(body.kind))
-    return { error: error2(400, "bad_request", "Unknown provider kind.") };
-  if (isManagedKind(body.kind)) {
-    return {
-      error: error2(400, "bad_request", "This provider signs in through OpenCode and cannot store a key here.")
-    };
-  }
-  const label = validLabel(body.label);
-  if (!label)
-    return { error: error2(400, "bad_request", "Label must be 1–60 characters.") };
-  const apiKey = body.apiKey === undefined ? undefined : validSecret(body.apiKey);
-  if (body.apiKey !== undefined && !apiKey) {
-    return { error: error2(400, "bad_request", "Key must be 1–4096 characters.") };
-  }
-  if (!existing && !apiKey) {
-    return { error: error2(400, "bad_request", "A key is required.") };
-  }
-  let endpoint;
-  if (body.kind === "custom") {
-    const parsed = validEndpoint(body.endpoint);
-    if (!parsed) {
-      return { error: error2(400, "bad_request", "Custom endpoint must be an absolute HTTPS URL without credentials, query, or fragment.") };
-    }
-    endpoint = parsed;
-    if (!existing && !apiKey)
-      return { error: error2(400, "bad_request", "A key is required.") };
-  }
-  return {
-    input: {
-      ...id ? { id } : {},
-      kind: body.kind,
-      label,
-      ...endpoint ? { endpoint } : {},
-      ...apiKey ? { apiKey } : {}
-    }
-  };
 };
 var REFRESH_FILTERS = new Set([
   "connectionId",
@@ -10318,32 +9026,31 @@ var handleRequest = async (deps, request) => {
   const bridgeRoute = url.pathname.startsWith("/bridge/");
   if (bridgeRoute) {
     if (!deps.bridgeToken || authorization !== `Bearer ${deps.bridgeToken}`) {
-      return error2(401, "unauthorized", "Missing or wrong bridge token.");
+      return error(401, "unauthorized", "Missing or wrong bridge token.");
     }
   } else if (authorization !== `Bearer ${deps.token}`) {
-    return error2(401, "unauthorized", "Missing or wrong service token.");
+    return error(401, "unauthorized", "Missing or wrong service token.");
   }
-  const parts = url.pathname.split("/").filter(Boolean);
   if (method === "GET" && url.pathname === "/health") {
     return json(200, { ok: true, version: 1 });
   }
   if (method === "GET" && url.pathname === "/snapshot") {
     const snapshot = structuredClone(deps.snapshot.getSnapshot());
     if (!validateSnapshot(snapshot)) {
-      return error2(500, "provider_error", "Internal service error.");
+      return error(500, "provider_error", "Internal service error.");
     }
     return json(200, snapshot);
   }
   if (method === "POST" && url.pathname === "/refresh") {
     const body = readBody(request.body);
     if (body === null)
-      return error2(400, "bad_request", "Body must be JSON.");
+      return error(400, "bad_request", "Body must be JSON.");
     const filter = Object.keys(body).find((key) => REFRESH_FILTERS.has(key));
     if (filter || [...url.searchParams.keys()].some((key) => REFRESH_FILTERS.has(key))) {
-      return error2(400, "bad_request", "Refresh always covers all providers.");
+      return error(400, "bad_request", "Refresh always covers all providers.");
     }
     if (Object.keys(body).length > 0 || url.search) {
-      return error2(400, "bad_request", "Refresh accepts no options.");
+      return error(400, "bad_request", "Refresh accepts no options.");
     }
     const accepted = await deps.snapshot.refreshAll();
     return json(202, { accepted: true, ...accepted });
@@ -10354,10 +9061,10 @@ var handleRequest = async (deps, request) => {
   if (method === "PATCH" && url.pathname === "/settings") {
     const body = readBody(request.body);
     if (body === null)
-      return error2(400, "bad_request", "Body must be JSON.");
+      return error(400, "bad_request", "Body must be JSON.");
     const result = await deps.settings.patch(body);
     if (result.status === 400)
-      return error2(400, "bad_request", result.message);
+      return error(400, "bad_request", result.message);
     if (result.status === 409) {
       return json(409, { error: { code: "conflict", message: "Settings changed." }, ...result.envelope });
     }
@@ -10369,83 +9076,33 @@ var handleRequest = async (deps, request) => {
   if (method === "POST" && url.pathname === "/bridge/snapshot") {
     const body = readBody(request.body);
     if (body === null)
-      return error2(400, "bad_request", "Body must be JSON.");
+      return error(400, "bad_request", "Body must be JSON.");
     const result = await deps.snapshot.acceptBridgeInput(body);
     if (!result.ok)
-      return error2(result.status, result.status === 409 ? "conflict" : "bad_request", result.message);
+      return error(result.status, result.status === 409 ? "conflict" : "bad_request", result.message);
     return json(200, { accepted: true, requestId: result.requestId });
   }
-  if (method === "GET" && url.pathname === "/connections") {
-    return json(200, { connections: deps.store.list() });
-  }
-  if (method === "POST" && url.pathname === "/connections") {
-    const body = readBody(request.body);
-    if (body === null)
-      return error2(400, "bad_request", "Body must be JSON.");
-    const parsed = connectionInput(body, false);
-    if (parsed.error)
-      return parsed.error;
-    try {
-      const connection = await deps.store.upsert(parsed.input);
-      return json(201, { connection });
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Could not save the connection.";
-      return error2(409, "conflict", message);
-    }
-  }
-  if (method === "PUT" && parts[0] === "connections" && parts[1]) {
-    if (!deps.store.get(parts[1]))
-      return error2(404, "not_found", "Unknown connection.");
-    const body = readBody(request.body);
-    if (body === null)
-      return error2(400, "bad_request", "Body must be JSON.");
-    const parsed = connectionInput(body, true, parts[1]);
-    if (parsed.error)
-      return parsed.error;
-    try {
-      const connection = await deps.store.upsert(parsed.input);
-      return json(200, { connection });
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Could not save the connection.";
-      return error2(409, "conflict", message);
-    }
-  }
-  if (method === "DELETE" && parts[0] === "connections" && parts[1]) {
-    const deleted = await deps.store.remove(parts[1]);
-    return deleted ? json(200, { deleted: true }) : error2(404, "not_found", "Unknown connection.");
-  }
-  if (method === "POST" && parts[0] === "connections" && parts[2] === "test") {
-    if (!deps.store.get(parts[1]))
-      return error2(404, "not_found", "Unknown connection.");
-    const result = await deps.snapshot.testConnection(parts[1]);
-    return json(200, result);
-  }
-  return error2(404, "not_found", "Unknown route.");
+  return error(404, "not_found", "Unknown route.");
 };
 
 // src/service/main.ts
 var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
-var dataDir = path5.resolve(process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? path5.join(os2.homedir(), ".openchamber-quota"));
+var dataDir = path4.resolve(process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? path4.join(os2.homedir(), ".openchamber-quota"));
 if (!port || !token) {
   console.error("OPENCHAMBER_SERVICE_PORT and OPENCHAMBER_SERVICE_TOKEN are required");
   process.exit(1);
 }
 var serverId = serverIdFor(dataDir);
-var store = new CredentialStore(dataDir);
-await store.load();
 var settings = new SettingsService(dataDir);
 await settings.load();
 var bridge = new BridgeService({ serverId });
 var snapshot = new SnapshotService({
-  store,
-  scheduler: new Scheduler,
   dataDir,
   bridge,
   settings
 });
 await snapshot.loadCache();
-snapshot.start();
 var descriptor = new BridgeDescriptorWriter(serverId, port);
 var server = http.createServer((request, response) => {
   const chunks = [];
@@ -10465,12 +9122,10 @@ var server = http.createServer((request, response) => {
       return;
     try {
       const result = await handleRequest({
-        store,
         snapshot,
         settings,
         token,
-        bridgeToken: descriptor.descriptor().token,
-        dataDir
+        bridgeToken: descriptor.descriptor().token
       }, {
         method: request.method ?? "GET",
         path: request.url ?? "/",
@@ -10490,7 +9145,6 @@ var shutdown = async () => {
   if (closing)
     return;
   closing = true;
-  snapshot.stop();
   await descriptor.cleanup();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1000).unref?.();

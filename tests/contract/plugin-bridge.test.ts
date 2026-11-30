@@ -3,9 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { BridgeService } from "../../src/service/bridge.ts";
-import { CredentialStore } from "../../src/service/credentials.ts";
 import { SettingsService } from "../../src/service/settings.ts";
-import { Scheduler } from "../../src/service/scheduler.ts";
 import { SnapshotService } from "../../src/service/snapshot.ts";
 import { handleRequest } from "../../src/service/routes.ts";
 import type { RouteDeps, RouteRequest } from "../../src/service/routes.ts";
@@ -16,14 +14,10 @@ const serverId = "c".repeat(64);
 
 const setup = async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "quota-contract-"));
-  const store = new CredentialStore(dir);
-  await store.load();
   const settings = new SettingsService(dir);
   await settings.load();
   const bridge = new BridgeService({ serverId, now: () => NOW });
   const snapshot = new SnapshotService({
-    store,
-    scheduler: new Scheduler(),
     dataDir: dir,
     now: () => NOW,
     bridge,
@@ -31,12 +25,10 @@ const setup = async () => {
   });
   await snapshot.loadCache();
   const deps: RouteDeps = {
-    store,
     snapshot,
     settings,
     token: "ui",
     bridgeToken: "bridge-token",
-    dataDir: dir,
   };
   const request = (method: string, route: string, body?: unknown, token = "ui"): RouteRequest => ({
     method,

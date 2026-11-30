@@ -21,7 +21,7 @@ describe("provider coverage", () => {
     expect(ADAPTERS.codex.minIntervalMs).toBe(300_000);
     expect(ADAPTERS["opencode-go"].minIntervalMs).toBe(300_000);
     expect(ADAPTERS["opencode-zen"].minIntervalMs).toBe(300_000);
-    expect(ADAPTERS.custom.minIntervalMs).toBe(300_000);
+    expect(ADAPTERS.exa.minIntervalMs).toBe(300_000);
   });
 
   test("the manifest keeps the surface contributions and adds the OpenCode plugin", async () => {

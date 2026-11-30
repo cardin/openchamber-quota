@@ -4,6 +4,8 @@ import {
   changesFor,
   isBalanceVisible,
   isBridgeUnavailablePlaceholder,
+  isExaTeamKeyWarning,
+  isProviderAuthError,
   isProviderDisplayable,
   isProviderVisible,
   isWindowVisible,
@@ -60,6 +62,29 @@ describe("preferences", () => {
     expect(
       isProviderDisplayable({ state: "error", error: { code: "network", message: "Offline" } }),
     ).toBe(true);
+  });
+
+  test("a stale sample waiting for its next refresh stays visible", () => {
+    const stale = {
+      state: "ok" as const,
+      error: { code: "provider_error" as const, message: "Waiting for the next scheduled refresh." },
+    };
+    const neverRead = { ...stale, state: "error" as const };
+    expect(isProviderDisplayable(stale)).toBe(true);
+    expect(isProviderDisplayable(neverRead)).toBe(false);
+  });
+
+  test("an Exa team-key notice is warning-level setup guidance, not an auth failure", () => {
+    const exa = {
+      state: "error" as const,
+      error: {
+        code: "auth" as const,
+        message: "Exa needs a Team Management service key in OpenCode to read credits.",
+      },
+    };
+    expect(isExaTeamKeyWarning(exa)).toBe(true);
+    expect(isProviderAuthError(exa)).toBe(false);
+    expect(isProviderDisplayable(exa)).toBe(false);
   });
 
   test("recognizes legacy and current bridge-unavailable placeholders", () => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderSnapshot } from "../../src/core/types.ts";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
-import { renderEmpty } from "../../src/section/view/empty.ts";
+import { renderEmpty, renderPanelWarning } from "../../src/section/view/empty.ts";
 import { renderProvider } from "../../src/section/view/window.ts";
 import { NOW } from "../fixtures/provider.ts";
 
@@ -25,23 +25,17 @@ describe("empty states", () => {
     expect(html).not.toContain("All quotas are hidden.");
   });
 
-  test("an authentication error sends the user to settings without naming the provider", () => {
-    const html = renderEmpty(true, false, false, true);
-    expect(html).toContain("A provider needs attention.");
-    expect(html).toContain("Quota settings");
-    expect(html).not.toContain("Sign in to a provider");
-  });
-
-  test("a disconnected plugin gets restart guidance", () => {
-    const html = renderEmpty(true, false, false, false, true);
-    expect(html).toContain("The OpenCode plugin is not connected.");
-    expect(html).toContain("restart OpenCode or OpenChamber");
+  test("the panel warning combines details in a single accessible tooltip", () => {
+    const html = renderPanelWarning(["Open Quota settings for details.", "Restart OpenCode or OpenChamber."]);
+    expect(html).toContain('aria-describedby="quota-warning-panel-details"');
+    expect(html).toContain('role="tooltip">Open Quota settings for details.\nRestart OpenCode or OpenChamber.');
+    expect(renderPanelWarning([])).toBe("");
   });
 
   test("a successful provider with no values shows its provider message", () => {
     const provider: ProviderSnapshot = {
       connectionId: "empty",
-      kind: "custom",
+      kind: "openrouter",
       label: "Empty",
       state: "ok",
       windows: [],

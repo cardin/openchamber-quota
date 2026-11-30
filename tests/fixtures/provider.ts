@@ -9,7 +9,7 @@ export const fixtureSnapshot = (): Snapshot => ({
   providers: [
     {
       connectionId: "fixture",
-      kind: "custom",
+      kind: "openrouter",
       label: "Fixture",
       state: "ok",
       fetchedAt: new Date(NOW).toISOString(),
@@ -35,12 +35,3 @@ export const fixtureSnapshot = (): Snapshot => ({
     },
   ],
 });
-
-export const customPayload = {
-  version: 1,
-  windows: [
-    { id: "daily", label: "Daily", remainingPercent: 25, resetAt: RESET, durationSeconds: 86_400 },
-  ],
-  caps: [{ id: "monthly", label: "Monthly", used: 12.5, limit: 50, unit: "USD" }],
-  balances: [{ id: "credit", label: "Credit", value: 25, unit: "USD" }],
-};

@@ -8,6 +8,7 @@ import {
   orderedConnectionIds,
   reconcileFirstSuccess,
 } from "../core/selection.ts";
+import { EXA_TEAM_KEY_MESSAGE } from "../core/bridge.ts";
 import { bridgeNeverReadMessage, bridgeUnavailableMessage, bridgeWaitingMessage } from "../core/snapshot-merge.ts";
 
 export {
@@ -37,13 +38,21 @@ export const isBridgeUnavailablePlaceholder = (provider: ProviderStatus): boolea
   );
 };
 
+/** A never-read provider is waiting for its first scheduled attempt. */
+export const isBridgeWaitingPlaceholder = (provider: ProviderStatus): boolean =>
+  provider.state === "error" && provider.error?.message === bridgeWaitingMessage;
+
 /** A credential was attempted; invalid credentials should be shown in settings. */
 export const hasAuthenticationAttempt = (provider: ProviderStatus): boolean =>
   !isProviderUnconfigured(provider) && !isBridgeUnavailablePlaceholder(provider) &&
-  provider.error?.message !== bridgeWaitingMessage;
+  !isBridgeWaitingPlaceholder(provider);
+
+/** Exa's team-key limitation is warning-level setup guidance, not an auth failure. */
+export const isExaTeamKeyWarning = (provider: ProviderStatus): boolean =>
+  provider.error?.code === "auth" && provider.error.message === EXA_TEAM_KEY_MESSAGE;
 
 export const isProviderAuthError = (provider: ProviderStatus): boolean =>
-  provider.error?.code === "auth";
+  provider.error?.code === "auth" && !isExaTeamKeyWarning(provider);
 
 /**
  * The Quotas panel lists only providers with a credential and no auth error.
@@ -51,7 +60,7 @@ export const isProviderAuthError = (provider: ProviderStatus): boolean =>
  * them. Auth errors are reported in the Quota settings provider table instead.
  */
 export const isProviderDisplayable = (provider: ProviderStatus): boolean =>
-  hasAuthenticationAttempt(provider) && !isProviderAuthError(provider);
+  hasAuthenticationAttempt(provider) && !isProviderAuthError(provider) && !isExaTeamKeyWarning(provider);
 
 export const collapsedModeSupport = (
   windows: QuotaWindow[],

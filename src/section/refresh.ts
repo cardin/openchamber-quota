@@ -19,6 +19,7 @@ export class SnapshotController {
     private readonly onSettings?: (settings: SettingsEnvelope) => void,
     private readonly intervalMs = 5_000,
     private readonly onApprovalRequired?: (required: boolean) => void,
+    private readonly onSnapshotUnavailable?: () => void,
   ) {}
 
   async load(signal?: AbortSignal): Promise<Snapshot | null> {
@@ -36,8 +37,9 @@ export class SnapshotController {
         }
       }
     } catch (error) {
-      this.handleRefusal(error, generation, signal);
+      if (this.handleRefusal(error, generation, signal)) return null;
     }
+    if (generation === this.generation && !signal?.aborted) this.onSnapshotUnavailable?.();
     return null;
   }
 

@@ -22,7 +22,7 @@
 
 ## ADR-003: Support one fixed custom provider format
 
-**Status:** Accepted (2026-11-20)
+**Status:** Superseded by [ADR-025](#adr-025-retire-custom-provider-support); scope was previously superseded by [ADR-021](#adr-021-scope-quota-requirements-to-opencode-providers).
 
 **Decision:** A custom provider is a label, HTTPS endpoint, and key returning the versioned `openchamber-quota-v1` document. The plugin validates windows, caps, and balances and offers no format picker, mappings, scripts, or custom headers.
 
@@ -40,7 +40,7 @@
 
 ## ADR-005: Normalize provider-specific quota shapes
 
-**Status:** Accepted (2026-11-23); the Codex CLI-login clause is superseded by [ADR-014](#adr-014-source-openai-and-zen-from-opencode-credentials).
+**Status:** Accepted (2026-11-23); the Codex CLI-login clause is superseded by [ADR-014](#adr-014-source-openai-and-zen-from-opencode-credentials). The Zen budget endpoint was retired upstream on 2026-11-30; the usage response shape is maintained separately.
 
 **Decision:** Provider adapters convert each API into the common snapshot:
 
@@ -50,7 +50,7 @@
 - **OpenAI:** use the plugin-supplied OpenCode OAuth token and account id; no OAuth flow or OpenAI API-key quota path in the extension.
 - **OpenCode Zen:** use Console usage and budget endpoints; an unaccepted credential is an auth error rather than invented data.
 
-**Consequences:** Tavily and OpenCode Go have provider-specific reset and precision rules. ADR-014 replaces the earlier Codex CLI import and Zen stored-key path. The reference quota implementation uses a Console OAuth token and different billing routes for Zen; the current API-key/route path remains unverified live.
+**Consequences:** Tavily and OpenCode Go have provider-specific reset and precision rules. ADR-014 replaces the earlier Codex CLI import and Zen stored-key path. The current Zen Console usage/budget path was verified live on 2026-11-28.
 
 ## ADR-006: Keep selection and display preferences instance-scoped
 
@@ -64,7 +64,7 @@
 
 ## ADR-007: Hide custom-provider setup until it can be verified
 
-**Status:** Accepted (2026-11-24)
+**Status:** Superseded by [ADR-021](#adr-021-scope-quota-requirements-to-opencode-providers) and retired by [ADR-025](#adr-025-retire-custom-provider-support).
 
 **Context:** No live custom endpoint is available to validate the setup flow end to end. Offering an unverified connection path would invite failures that look like plugin bugs.
 
@@ -92,11 +92,11 @@
 
 **Alternatives rejected:** An OpenCode plugin that fetches and publishes quota (runs with the user's full OpenCode access, and guest access blocks the return path); direct store reads (ADR-002; unsupported internals); manual keys only (no OAuth, duplicate secrets).
 
-**Consequences:** Approval names the providers and is asked again when that list changes. Existing stored keys for those providers become redundant; this pre-release upgrade does not migrate them (ADR-010). The role also changes which surface owns display and refresh cadence; the implementation spec resolves that. Remote topologies must be verified: the extension service runs on the OpenChamber server, which brokers credentials over its OpenCode connection. Not implemented yet; the key-entry flow remains authoritative.
+**Consequences:** Approval names the providers and is asked again when that list changes. Existing stored keys for those providers become redundant; this pre-release upgrade does not migrate them (ADR-010). Historical: ADR-010 replaced this design before implementation.
 
 ## ADR-010: Use an OpenCode plugin as the sole credential path
 
-**Status:** Accepted (2026-11-25); provider scope extended by [ADR-015](#adr-015-source-tavily-and-exa-through-opencode).
+**Status:** Accepted (2026-11-25); provider scope extended by [ADR-015](#adr-015-source-tavily-and-exa-through-opencode), and custom-key storage retired by [ADR-025](#adr-025-retire-custom-provider-support).
 
 **Context:** ADR-009's quota-provider role only hands credentials while one of OpenChamber's own usage readouts is visible. The extension's Quotas section must stay current when the built-in Usage area is hidden, and it must not keep a second copy of the four providers' credentials. The Quotas section is also the extension's own UI, so it can show each signed-in provider without adding a duplicate row to OpenChamber's Usage area.
 
@@ -104,15 +104,12 @@
 
 **Alternatives rejected:** The quota-provider role with the four providers (requires the Usage area visible, adds a duplicate row, hands credentials to the service); a stored-key fallback (duplicates the secret this work removes); service-side store reads (ADR-002/009); manual refresh only (does not keep the four current while Usage is hidden).
 
-**Consequences:** Full-access plugin execution is trusted to obey the four-provider limit; it is not host-enforced. After approval, plugin load/connectivity failure leaves historical quota with a notice and Tavily/custom usable. Package rejection or withdrawal blocks service operation instead. Code/folder-only updates do not promise reapproval; new permissions do. Remote bridging remains unsupported. ADR-011 defines shared settings, ADR-012 defines refresh budgets, and ADR-013 clarifies pre-release compatibility without automatic wiping. This supersedes ADR-009 for credential sourcing; the local service and secret-free snapshot stand. Implementation is complete in automated checks; live baseline checks remain.
+**Consequences:** Full-access plugin execution is trusted to obey the declared-provider limit; it is not host-enforced. After approval, plugin failure leaves historical quota with a notice; package rejection or withdrawal blocks service operation. Code/folder-only updates do not promise reapproval; new permissions do. Remote bridging remains unsupported. ADR-011/012/013 define settings, refresh budgets and pre-release persistence; ADR-015 extends the provider scope to six. This supersedes ADR-009 for credential sourcing; the local service and secret-free snapshot stand. Automated checks and managed live delivery pass; Exa credit verification was skipped by the owner.
 
-> Provisional — feature `002-opencode-credential-handoff`: plugin acquisition is implemented; a live OpenCode load and live Codex/Zen checks remain.
-> See `specs/002-opencode-credential-handoff/spec.md`.
-<!-- provisional:feature=002-opencode-credential-handoff -->
 
 ## ADR-011: Share Quota settings per OpenChamber server
 
-**Status:** Accepted (2026-11-25); supersedes ADR-006's instance-specific storage scope.
+**Status:** Accepted (2026-11-25); supersedes ADR-006's instance-specific storage scope. The connection-store clause is retired by [ADR-025](#adr-025-retire-custom-provider-support).
 
 **Context:** The developer wants all clients of one OpenChamber server to use the same Quota settings, not independent selections.
 
@@ -120,9 +117,6 @@
 
 **Alternatives rejected:** Browser instance storage (competing settings); one global descriptor per user (cross-server collisions); defaulting windows on first unavailable entry (permanently empty selections); overriding an explicit hide when data arrives.
 
-> Provisional — feature `002-opencode-credential-handoff`: shared settings and server-safe discovery are implemented; live two-client and Windows ACL checks remain.
-> See `specs/002-opencode-credential-handoff/spec.md`.
-<!-- provisional:feature=002-opencode-credential-handoff -->
 
 ## ADR-012: Refresh all providers through bounded, cache-aware cycles
 
@@ -130,13 +124,10 @@
 
 **Context:** The developer wants one refresh covering all providers, approximately one-second request discovery and ten-second fetch completion. This pre-release upgrade may break the only existing user, the developer.
 
-**Decision:** All triggers share each provider's internal scheduler; rate/retry limits decide fetch, cache or joining running work. Every bridge cycle returns all four entries and acknowledges even cached/error results. Separate discovery, total operation and publication budgets. Historical samples remain visible with age after expiry, without live estimates. Wipe old extension state once instead of migration; never wipe OpenCode logins, and preserve newly configured keys/settings thereafter.
+**Decision:** All triggers share each provider's internal scheduler; rate/retry limits decide fetch, cache or joining running work. Every bridge cycle returns all declared entries and acknowledges even cached/error results. Separate discovery, total operation and publication budgets. Historical samples remain visible with age after expiry, without live estimates. Wipe old extension state once instead of migration; never wipe OpenCode logins, and preserve newly configured keys/settings thereafter.
 
 **Alternatives rejected:** Provider-targeted refresh (not desired); manual rate-limit bypass and parallel timer/request loops (duplicate calls); per-endpoint renewed timeouts (unbounded completion); endless refreshing for expired cached windows (misleading); legacy credential migration/backups (rejected).
 
-> Provisional — feature `002-opencode-credential-handoff`: scheduling, timing and historical rendering are implemented in automated checks; live provider and host checks remain.
-> See `specs/002-opencode-credential-handoff/spec.md`.
-<!-- provisional:feature=002-opencode-credential-handoff -->
 
 ## ADR-013: No pre-release migration obligation or automatic wipe
 
@@ -148,9 +139,6 @@
 
 **Alternatives rejected:** A storage-epoch wipe on startup/upgrade (unrequested destructive behavior); migration of old development formats (no users require it).
 
-> Provisional — feature `002-opencode-credential-handoff`: supported-state persistence is implemented and tested; live restart/host checks remain.
-> See `specs/002-opencode-credential-handoff/spec.md`.
-<!-- provisional:feature=002-opencode-credential-handoff -->
 
 ## ADR-014: Source OpenAI and Zen from OpenCode credentials
 
@@ -162,15 +150,12 @@
 
 **Alternatives rejected:** Keep the Codex CLI import (bypasses the plugin approval path, reads a machine-local file, does not work for a remote OpenCode); store keys for OpenAI/Zen (ADR-010's rejected fallback); read the OpenCode credential store directly from the service (ADR-002/009).
 
-**Consequences:** OpenAI and Zen appear only when OpenCode has a usable credential; a missing credential is omitted from the panel. Zen's live `orgID` field name and OpenAI's live ChatGPT account behavior remain unverified until T055. The plugin grant, not a host list, is the limit on which providers are read.
+**Consequences:** OpenAI and Zen appear only when OpenCode has a usable credential; a missing credential is omitted from the panel. Live OpenAI and Zen checks passed on 2026-11-28. The plugin grant, not a host list, is the limit on which providers are read.
 
-> Provisional — feature `002-opencode-credential-handoff`: the mapping is implemented and fixture-tested; live Zen/OpenAI acceptance remains.
-> See `specs/002-opencode-credential-handoff/spec.md`.
-<!-- provisional:feature=002-opencode-credential-handoff -->
 
 ## ADR-015: Source Tavily and Exa through OpenCode
 
-**Status:** Accepted (2026-11-25); extends ADR-010/014's provider scope and removes manual Tavily keys.
+**Status:** Accepted (2026-11-25); extends ADR-010/014's provider scope and removes manual Tavily keys. The Exa normal-key display severity is superseded by [ADR-022](#adr-022-treat-exa-team-key-setup-as-a-warning), and custom connection storage is retired by [ADR-025](#adr-025-retire-custom-provider-support).
 
 **Context:** The developer wants Tavily authenticated by the OpenCode server and Exa added as a supported provider. OpenCode exposes Tavily as an environment/key connection and ships an Exa integration with `EXA_API_KEY`. Keeping a second Tavily key in Quota settings would duplicate the credential the plugin handoff is meant to remove.
 
@@ -178,11 +163,8 @@
 
 **Alternatives rejected:** Keep Tavily keys in the extension service (duplicate secret, violates the handoff); have the service read OpenCode env/auth (unsafe and outside the plugin scope); show Exa search counts without a quota API (invented data).
 
-**Consequences:** Existing development Tavily connections are ignored rather than deleted. The bridge now requires six unique provider entries. Exa credit data depends on a Team Management service key and the team feature; a normal `EXA_API_KEY` shows a named sign-in/credential error. Live Tavily/Exa acceptance remains unverified.
+**Consequences:** Existing development Tavily connections are ignored rather than deleted. The bridge requires six unique provider entries. Exa credit data depends on a Team Management service key and the team feature; a normal `EXA_API_KEY` shows a named sign-in/credential error. Tavily is live-verified; Exa team-credit verification was skipped by the owner.
 
-> Provisional — feature `002-opencode-credential-handoff`: six-provider acquisition is implemented and fixture-tested; live Tavily/Exa checks remain.
-> See `specs/002-opencode-credential-handoff/spec.md`.
-<!-- provisional:feature=002-opencode-credential-handoff -->
 
 ## ADR-016: Keep the settings UI framework-free
 
@@ -218,7 +200,7 @@
 
 **Alternatives rejected:** Waiting for the 15-second stale timeout (the old instance keeps beating); lowering the heartbeat timeout (would allow duplicate coordinators); requiring a manual OpenCode restart after every provider change (poor upgrade path).
 
-**Consequences:** Provider-set changes no longer strand the coordinator lock. Code-only changes with the same provider set still rely on OpenCode's normal plugin reload. Tests cover takeover of an old four-provider lock and a legacy lock without the fingerprint.
+**Consequences:** Provider-set changes no longer strand the coordinator lock. Code-only changes with the same provider set still rely on OpenCode's normal plugin reload. Tests cover takeover of an old four-provider lock and a legacy lock without the fingerprint; a separate live upgrade check is not required.
 
 ## ADR-019: Serialize quota coordinator takeover
 
@@ -232,6 +214,68 @@
 
 ## ADR-021: Scope quota requirements to OpenCode providers
 
+**Status:** Accepted (2026-11-27); implementation retired by [ADR-025](#adr-025-retire-custom-provider-support).
+
 **Decision (2026-11-27):** Remove custom connections from the requirements, task list, and acceptance criteria. Retire US4/AC1, US4/AC3, and T088. This supersedes ADR-003 and ADR-007 as scope commitments; the existing implementation and stored data are untouched.
 
-**Rationale:** The feature covers credentials managed by OpenCode. Keeping a separate custom-key acceptance track would test functionality outside that scope. Windows ACL verification still covers the local bridge token.
+**Rationale:** The feature covers credentials managed by OpenCode. Keeping a separate custom-key acceptance track would test functionality outside that scope. Windows ACL scope is covered by [ADR-024](#adr-024-rely-on-inherited-windows-acls-for-the-bridge-descriptor).
+
+## ADR-022: Treat Exa team-key setup as a warning
+
+**Status:** Accepted (2026-11-30); supersedes [ADR-015](#adr-015-source-tavily-and-exa-through-opencode)'s Exa auth-error display treatment.
+
+**Context:** Exa exposes team credits only to a Team Management service key. A normal search key is valid for search but cannot read credits. Reporting it as an authentication failure hides the provider from Quota settings and overstates the problem; an Info label was too quiet and omitted the header warning.
+
+**Decision:** A normal Exa key is a **warning-level** setup notice in the Quota settings status table. Exa remains omitted from Quotas because it has no readable credit balance, but it is not an authentication failure and does not trigger the header error control. A Team Management key produces the credit balance normally.
+
+**Alternatives rejected:** Info-only (too quiet), auth failure (false severity and hides the row), header error indicator (reserved for error-level conditions).
+
+**Consequences:** Exa appears as Warning in settings while other providers keep working. No credits are invented. Live team-credit acceptance was skipped by the owner.
+
+## ADR-023: Use icon-only Quotas status with an error-only header control
+
+**Status:** Accepted (2026-11-30); refines ADR-017 and REQ 3.
+
+**Context:** Inline error and status text made Quotas verbose and shifted the layout when conditions changed. OpenChamber exposes status-control buttons beside the section header, but a status-control label is used for the visible text, `aria-label`, and tooltip alike.
+
+**Decision:** Replace inline error and warning text with icon indicators. Row-level warnings expose details by hover or keyboard focus. Error-level panel conditions appear in a header control when status controls are available; activating it shows the details in a toast. Warning-level provider conditions stay in provider rows/settings and do not trigger the header control. If header controls are unavailable, the in-panel warning icon remains as a fallback. Header controls use glyph labels because the host cannot separate the visible label from its accessible text; toast details are descriptive.
+
+**Alternatives rejected:** Inline error text (verbose and shifts layout), one header indicator for all severities (mixes warnings and errors), text header labels (adds clutter and violates the icon-only intent).
+
+**Consequences:** Quotas stays compact and layout-stable. Header controls remain glyph-labelled until the host supports separate icon and accessible-label fields. Tests cover row focus/hover details, header order, and error-only visibility.
+
+## ADR-024: Rely on inherited Windows ACLs for the bridge descriptor
+
+**Status:** Accepted (2026-11-30); supersedes the Windows ACL verification gate.
+
+**Context:** The descriptor contains a per-start bridge token and discovery metadata, not provider credentials. POSIX uses 0700/0600; Windows inherits the user profile ACL. Requiring a separate Windows ACL inspection added verification work without protecting provider accounts.
+
+**Decision:** Rely on the inherited per-user profile ACL on Windows. Do not add a separate Windows ACL inspection gate. The descriptor and plugin lock contain no provider credentials; the bridge token only authorizes local quota state/readings.
+
+**Alternatives rejected:** Mandatory live ACL inspection (no provider secret to protect), custom ACL installation (additional complexity), a shared machine-wide descriptor path (worse exposure).
+
+**Consequences:** T080 is closed without a Windows ACL gate. Exposure is limited to local quota state or forged readings, not provider credentials. POSIX permissions remain stricter and tested.
+
+## ADR-025: Retire custom provider support
+
+**Status:** Accepted (2026-11-30); supersedes ADR-003 and ADR-007, and the custom-connection clauses of ADR-010/011/015/021.
+
+**Context:** The credential handoff moved every supported provider to OpenCode-owned credentials. The remaining custom adapter, credential store, connection CRUD endpoints, service scheduler, settings actions and contract schema supported a provider path outside REQ 2. Keeping them left a second credential store and dead UI.
+
+**Decision:** Remove custom provider support completely: the `custom` provider kind, adapter, `openchamber-quota-v1` contract, `connections.json` store and CRUD/test routes, service refresh scheduler, connection list/actions in Quota settings, and their tests. The service no longer reads `connections.json`; existing files are left untouched rather than deleted. Support remains exactly the six OpenCode-backed providers.
+
+**Alternatives rejected:** Keep the dormant path (retains a secret store and maintenance surface outside the approved scope); migrate custom connections (no accepted requirement or verified endpoint); delete user files automatically (violates the no-automatic-wipe rule).
+
+**Consequences:** The settings page shows only provider status and display controls. Snapshot kinds are limited to the six providers; old cache entries with other kinds are filtered on load so bridge history survives. No provider keys are stored by the service.
+
+## ADR-026: Release every merge with a release-only tag commit
+
+**Status:** Accepted (2026-11-30).
+
+**Context:** Every merge to the default branch should produce a GitHub release and increment the semantic version. The default branch `master` is protected with admin enforcement, so a workflow cannot commit a version bump back to it. The repository had no release automation or tags.
+
+**Decision:** Run `.github/workflows/release.yml` on pushes to `master`/`main`. Derive the next version from conventional commits since the highest `vX.Y.Z` tag: patch by default, minor for `feat`, major for breaking changes (minor below `1.0.0`). Verify with typecheck, Bun tests, Playwright checks and the build. Create a release-only commit with the bumped `package.json` and rebuilt bundles, tag it, and publish a GitHub release with generated notes and a ZIP/SHA-256 asset. Do not push the release commit to the protected branch; the tag is the release source of truth. Manual dispatch may force a bump.
+
+**Alternatives rejected:** Release-PR automation (does not release every merge); committing the bump to `master` (blocked by branch protection); a PAT or GitHub App bypass (adds a hidden credential and weakens branch protection); tagging the merge commit without a versioned tree (the release source would keep the old package version).
+
+**Consequences:** `master`'s `package.json` is not updated by releases; release tags carry the bumped version. Every merge produces a tag and release. Reruns skip an existing release. Release tags are not ancestors of `master`, so use `git tag --list 'v*' --sort=-v:refname` rather than `git describe` to find the latest version.

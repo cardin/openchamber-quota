@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { renderConnections } from "../../src/section/view/connections.ts";
+import { renderProviderSection } from "../../src/section/view/provider-section.ts";
 import { renderSelector } from "../../src/section/view/selector.ts";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 
@@ -15,29 +15,15 @@ describe("settings provider list", () => {
     expect(used).not.toContain('<option value="remaining" selected>');
   });
 
-  test("keeps setup guidance short and omits the key form and empty custom list", () => {
-    const html = renderConnections([]);
+  test("keeps setup guidance short and omits key entry and connection actions", () => {
+    const html = renderProviderSection();
     expect(html).not.toContain('name="apiKey"');
     expect(html).not.toContain('data-action="save-connection"');
     expect(html).toContain("Manage provider sign-ins and keys in OpenCode.");
     expect(html).not.toContain("full access");
-    expect(html).not.toContain("quota-connections");
+    expect(html).not.toContain("test-connection");
+    expect(html).not.toContain("delete-connection");
     expect(html).not.toContain("Manual Tavily and Exa keys");
-  });
-
-  test("offers test and remove for an existing custom connection", () => {
-    const html = renderConnections([
-      {
-        id: "custom-gateway",
-        kind: "custom",
-        label: "Gateway",
-        endpoint: "https://example.com/quota",
-        createdAt: "2026-11-24T00:00:00Z",
-      },
-    ]);
-    expect(html).toContain('data-action="test-connection"');
-    expect(html).toContain('data-action="delete-connection"');
-    expect(html).not.toContain('data-action="edit-connection"');
   });
 
   test("display hides providers with no OpenCode credential", () => {
@@ -268,7 +254,7 @@ describe("settings provider list", () => {
     expect(html).toMatch(/<option value="plan" selected>Credits<\/option>/);
   });
 
-  test("provider status table reports authentication errors but omits unconfigured providers", () => {
+  test("provider status table reports auth failures and Exa warning but omits unconfigured providers", () => {
     const snapshot = {
       version: 1 as const,
       generatedAt: "2026-11-23T12:00:00Z",
@@ -288,6 +274,20 @@ describe("settings provider list", () => {
           },
         },
         {
+          connectionId: "bridge-codex",
+          kind: "codex" as const,
+          label: "OpenAI",
+          state: "error" as const,
+          windows: [],
+          caps: [],
+          balances: [],
+          refreshing: false,
+          error: {
+            code: "auth" as const,
+            message: "OpenAI rejected the sign-in. Sign in again in OpenCode, then refresh.",
+          },
+        },
+        {
           connectionId: "bridge-opencode-go",
           kind: "opencode-go" as const,
           label: "OpenCode Go",
@@ -303,13 +303,16 @@ describe("settings provider list", () => {
         },
       ],
     };
-    const html = renderConnections([], snapshot);
+    const html = renderProviderSection(snapshot);
     expect(html).toContain("Exa");
-    expect(html).toContain("Authentication failed");
+    expect(html).toContain("quota-provider-status-warning");
     expect(html).toContain("Team Management service key");
+    expect(html).toContain("OpenAI");
+    expect(html).toContain("Authentication failed");
     expect(html).not.toContain('data-provider-row="bridge-opencode-go"');
     expect(html).not.toContain("Sign in to OpenCode Go");
     expect(renderSelector(snapshot, DEFAULT_SELECTION)).not.toContain("Exa");
+    expect(renderSelector(snapshot, DEFAULT_SELECTION)).not.toContain("OpenAI");
   });
 
   test("provider status table explains setup and shows a bridge notice", () => {
@@ -330,7 +333,7 @@ describe("settings provider list", () => {
         },
       ],
     };
-    const html = renderConnections([], snapshot);
+    const html = renderProviderSection(snapshot);
     expect(html).toContain("Provider status");
     expect(html).toContain("OpenCode key or environment");
     expect(html).toContain("Connected");

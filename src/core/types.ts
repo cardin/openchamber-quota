@@ -1,5 +1,4 @@
 export const PROVIDER_KINDS = [
-  "custom",
   "codex",
   "exa",
   "opencode-go",
@@ -74,24 +73,20 @@ export type Snapshot = {
   providers: ProviderSnapshot[];
 };
 
-export type Connection = {
-  id: string;
-  kind: ProviderKind;
-  label: string;
-  endpoint?: string;
-  accountId?: string;
-  createdAt: string;
-  lastTestAt?: string;
-  lastTestResult?: "ok" | "auth" | "network" | "bad_response" | "provider_error";
-};
-
 export type Secret = {
   apiKey?: string;
   accessToken?: string;
   accountId?: string;
 };
 
-export type StoredConnection = Connection & { secret: Secret };
+/** Ephemeral adapter input built by the plugin; never written to disk. */
+export type AdapterConnection = {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  createdAt: string;
+  secret: Secret;
+};
 
 export type DisplaySelection = {
   saved: boolean;

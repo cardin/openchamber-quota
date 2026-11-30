@@ -4,7 +4,9 @@ import type { DisplaySelection, SettingsEnvelope, Snapshot } from "../core/types
 import { visibleBalances } from "../core/normalize.ts";
 import { DEFAULT_SELECTION } from "../core/types.ts";
 import { isBridgeConnectionId } from "../core/bridge.ts";
+import { bridgeNeverReadMessage } from "../core/snapshot-merge.ts";
 import {
+  hasAuthenticationAttempt,
   isBalanceVisible,
   isBridgeUnavailablePlaceholder,
   isProviderAuthError,
@@ -15,8 +17,7 @@ import {
 } from "./preferences.ts";
 import { serviceCall } from "./host.ts";
 import { SnapshotController } from "./refresh.ts";
-import { renderEmpty } from "./view/empty.ts";
-import { escapeHtml } from "./view/html.ts";
+import { renderEmpty, renderPanelWarning } from "./view/empty.ts";
 import { renderProvider } from "./view/window.ts";
 
 const host = connectHost();
@@ -35,6 +36,9 @@ let error = "";
 let controller: SnapshotController | null = null;
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
 let headerControl = false;
+let statusControlSupport = false;
+let publishedControls = "";
+let warningToast = "";
 let lastHeight = 0;
 const pendingCollapse = new Map<string, boolean>();
 let savingCollapse = false;
@@ -129,19 +133,59 @@ const scheduleHeightReport = (): void => {
   else reportHeight();
 };
 
+const syncHeaderControls = async (details: string[]): Promise<void> => {
+  if (!statusControlSupport) return;
+  const controls = [
+    ...(details.length
+      ? [{ kind: "button" as const, id: "quota-error", label: "⚠" }]
+      : []),
+    { kind: "button" as const, id: "refresh", label: "↻" },
+  ];
+  const key = JSON.stringify(controls);
+  if (key === publishedControls) return;
+  publishedControls = key;
+  try {
+    await host.setStatusControls(controls);
+    if (!headerControl) {
+      headerControl = true;
+      render();
+    }
+  } catch {
+    statusControlSupport = false;
+    publishedControls = "";
+    if (headerControl) {
+      headerControl = false;
+      render();
+    }
+  }
+};
+
 const render = (): void => {
   if (disposed) return;
   const now = Date.now();
   const providers = snapshot?.providers ?? [];
-  const bridgeProviders = providers.filter((provider) => isBridgeConnectionId(provider.connectionId));
   const hasConfigured = providers.some(isProviderDisplayable);
-  const hasAuthError = bridgeProviders.some(isProviderAuthError);
-  const hasBridgeProblem = bridgeProviders.some(isBridgeUnavailablePlaceholder);
-  const bridgeNotice = bridgeProviders.length > 0 && !bridgeProviders.some(isProviderDisplayable)
-    ? renderEmpty(true, false, false, hasAuthError, hasBridgeProblem)
-    : hasBridgeProblem
-      ? renderEmpty(true, false, false, false, true)
-      : "";
+  const bridgeProviders = providers.filter((provider) => isBridgeConnectionId(provider.connectionId));
+  const hasAuthError = providers.some(isProviderAuthError);
+  const hasAttempt = bridgeProviders.some(hasAuthenticationAttempt);
+  const bridgeProblem = bridgeProviders.find(isBridgeUnavailablePlaceholder);
+  const panelDetails: string[] = [];
+  if (approvalRequired) {
+    panelDetails.push("Approval required. Approve Quota display in OpenChamber’s Extensions settings.");
+  } else {
+    if (error) panelDetails.push(error);
+    if (hasAuthError) {
+      panelDetails.push("A provider needs attention. Open Quota settings (sidebar → Pages) for details.");
+    }
+    if (bridgeProblem) {
+      panelDetails.push(bridgeProblem.error?.message === bridgeNeverReadMessage
+        ? bridgeNeverReadMessage
+        : "The OpenCode plugin is unavailable. Check that OpenCode is running, then refresh.");
+    }
+  }
+  const signInHint = !hasAuthError && !bridgeProblem && !hasAttempt && bridgeProviders.length > 0
+    ? renderEmpty(true, false, false)
+    : "";
   const ordered = orderedConnectionIds(
     (snapshot?.providers ?? []).map((provider) => provider.connectionId),
     selection.providerOrder,
@@ -167,31 +211,39 @@ const render = (): void => {
     return [{ ...provider, windows, balances }];
   });
 
-  const body = approvalRequired
-    ? `<div class="quota-empty" role="status"><strong>Approval required.</strong>
-        <p>Approve Quota display in OpenChamber’s Extensions settings.</p></div>`
-    : !snapshot || !settingsReady
-    ? `<div class="quota-row quota-row-loading" role="status">Loading quota…</div>`
-    : `${bridgeNotice}${visible.length
-      ? visible.map((provider) =>
-            renderProvider(
-              provider,
-              selection,
-              now,
-              isCollapsed(provider.connectionId),
-              selection.collapsedQuota[provider.connectionId] ?? "least-remaining",
-            ),
-          )
-          .join("")
-      : bridgeNotice ? "" : renderEmpty(providers.length > 0, false, hasConfigured)}`;
+  let body = "";
+  if (!approvalRequired) {
+    if (!snapshot || !settingsReady) {
+      if (!error) body = `<div class="quota-row quota-row-loading" role="status">Loading quota…</div>`;
+    } else if (visible.length) {
+      body = signInHint + visible.map((provider) =>
+        renderProvider(
+          provider,
+          selection,
+          now,
+          isCollapsed(provider.connectionId),
+          selection.collapsedQuota[provider.connectionId] ?? "least-remaining",
+        ),
+      ).join("");
+    } else if (!panelDetails.length) {
+      body = hasAttempt ? "" : signInHint || renderEmpty(providers.length > 0, false, hasConfigured);
+    }
+  }
 
   const showUsed = !approvalRequired && settingsReady && selection.quotaDisplay === "used" &&
     visible.some((provider) => provider.state === "ok" && (provider.windows.length > 0 || provider.caps.length > 0));
-  root.innerHTML = `${headerControl || approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="Refresh quota" title="Refresh">${refreshIcon}</button>`}
-  ${error ? `<div class="quota-error" role="alert">${escapeHtml(error)}</div>` : ""}
+  warningToast = panelDetails.length
+    ? `Quota error: ${panelDetails.join(" ")}`.slice(0, 480)
+    : "";
+  void syncHeaderControls(panelDetails);
+  const focused = document.activeElement;
+  const warningId = focused?.matches(".quota-warning-trigger") ? focused.id : "";
+  root.innerHTML = `${headerControl || approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="reload" title="reload">${refreshIcon}</button>`}
+  ${headerControl ? "" : renderPanelWarning(panelDetails)}
   ${showUsed ? '<div class="quota-meta">Quota used</div>' : ""}
   ${body}`;
-  root.classList.toggle("body-refresh", !headerControl);
+  root.classList.toggle("body-refresh", !headerControl && !approvalRequired);
+  if (warningId) document.getElementById(warningId)?.focus({ preventScroll: true });
   scheduleHeightReport();
 };
 
@@ -201,6 +253,10 @@ if (typeof ResizeObserver === "function") {
 }
 
 host.onStatusControl((event) => {
+  if (event.id === "quota-error") {
+    if (warningToast) void host.toast({ kind: "error", message: warningToast }).catch(() => undefined);
+    return;
+  }
   if (event.id === "refresh" && !approvalRequired) void controller?.refresh().then(render);
 });
 
@@ -237,18 +293,12 @@ host.onReady((context) => {
   started = true;
   void (async () => {
     try {
-      if (context.features?.statusControls) {
-        try {
-          await host.setStatusControls([{ kind: "button", id: "refresh", label: "↻" }]);
-          headerControl = true;
-        } catch {
-          headerControl = false;
-        }
-      }
+      statusControlSupport = context.features?.statusControls === true;
       if (disposed) return;
       controller = new SnapshotController(
         call,
         (next) => {
+          error = "";
           snapshot = next;
           scheduleReset(next);
           render();
@@ -263,12 +313,16 @@ host.onReady((context) => {
           approvalRequired = required;
           if (required) render();
         },
+        () => {
+          error = "Could not load quota. Check that the quota service is running, then refresh.";
+          render();
+        },
       );
       await controller.start();
       settingsReady = true;
       render();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : "The quota service is unavailable.";
+    } catch {
+      error = "The quota service is unavailable.";
       render();
     }
   })();
