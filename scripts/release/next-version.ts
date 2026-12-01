@@ -60,7 +60,7 @@ if (alreadyReleased && latestTag) {
     version: latestTag.slice(1),
     tag: latestTag,
     previous,
-    previous_tag: latestTag,
+    previous_tag: tags[1] ?? "",
     bump: "none",
     commits: "0",
   });

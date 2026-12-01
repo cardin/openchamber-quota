@@ -23,6 +23,8 @@ Every merge receives a release. A manual run may force `patch`, `minor`, or `maj
 3. A release-only commit is created and tagged `vX.Y.Z`.
 4. The tag is pushed and a GitHub release is published with generated notes, an extension ZIP, and a SHA-256 file.
 
+Release notes explicitly compare against the preceding version tag when one exists. Release-only commits are outside the branch history, so GitHub's automatic baseline can include changes from earlier releases.
+
 The ZIP is `openchamber-quota-vX.Y.Z.zip`; the checksum is `openchamber-quota-vX.Y.Z.zip.sha256`.
 
 ## Branch protection

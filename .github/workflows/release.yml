@@ -54,6 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
         run: |
           set -euo pipefail
           echo "stop=false" >> "$GITHUB_OUTPUT"
@@ -73,6 +74,7 @@ jobs:
           gh release create "$TAG" \
             --title "$TAG" \
             --generate-notes \
+            ${PREVIOUS_TAG:+--notes-start-tag="$PREVIOUS_TAG"} \
             --latest \
             --verify-tag \
             "openchamber-quota-${TAG}.zip" \
@@ -123,6 +125,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
         run: |
           set -euo pipefail
           cleanup() {
@@ -138,6 +141,7 @@ jobs:
           gh release create "$TAG" \
             --title "$TAG" \
             --generate-notes \
+            ${PREVIOUS_TAG:+--notes-start-tag="$PREVIOUS_TAG"} \
             --latest \
             --verify-tag \
             "openchamber-quota-${TAG}.zip" \
