@@ -131,11 +131,10 @@ describe("plugin credentials", () => {
     });
   });
 
-  test("resolves only the six declared ids and never other integrations", async () => {
+  test("Go and Zen resolve OpenCode's single shared sign-in", async () => {
     const calls: string[] = [];
     const credentials: Record<string, OpenCodeCredential> = {
       openrouter: { type: "api", key: "sk" },
-      "opencode-go": { type: "api", key: "go" },
       opencode: { type: "oauth", access: "zen", orgID: "org" },
       openai: { type: "oauth", access: "codex", accountId: "acct" },
       tavily: { type: "api", key: "tvly" },
@@ -154,8 +153,16 @@ describe("plugin credentials", () => {
         },
       },
     });
-    expect(calls).toEqual(["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa"]);
+    expect(calls).toEqual(["openrouter", "opencode", "opencode", "openai", "tavily", "exa"]);
     expect(outcomes.size).toBe(6);
+    expect(outcomes.get("opencode-go")).toMatchObject({
+      ok: true,
+      connection: { id: "bridge-opencode-go", secret: { accessToken: "zen" } },
+    });
+    expect(outcomes.get("opencode")).toMatchObject({
+      ok: true,
+      connection: { id: "bridge-opencode-zen", secret: { accessToken: "zen", accountId: "org" } },
+    });
     expect(outcomes.get("openai")).toMatchObject({
       ok: true,
       connection: { secret: { accessToken: "codex", accountId: "acct" } },
@@ -169,6 +176,29 @@ describe("plugin credentials", () => {
       connection: { secret: { apiKey: "exa" } },
     });
     expect(JSON.stringify([...outcomes])).not.toContain("sentinel-anthropic");
+  });
+
+  test("a missing OpenCode sign-in names the shared sign-in for Go and Zen", async () => {
+    const outcomes = await resolveSelectedCredentials({
+      connection: {
+        active: async () => undefined,
+        resolve: async () => undefined,
+      },
+    });
+    expect(outcomes.get("opencode-go")).toMatchObject({
+      ok: false,
+      state: "unconfigured",
+      message: "Sign in to OpenCode, then refresh.",
+    });
+    expect(outcomes.get("opencode")).toMatchObject({
+      ok: false,
+      state: "unconfigured",
+      message: "Sign in to OpenCode, then refresh.",
+    });
+    expect(outcomes.get("openrouter")).toMatchObject({
+      ok: false,
+      message: "Sign in to OpenRouter in OpenCode, then refresh.",
+    });
   });
 
   test("reads Tavily and Exa environment credentials from OpenCode", async () => {

@@ -7748,12 +7748,12 @@ import path from "node:path";
 
 // src/core/bridge.ts
 var BRIDGE_PROVIDERS = [
-  { id: "openrouter", connectionId: "bridge-openrouter", kind: "openrouter", label: "OpenRouter" },
-  { id: "opencode-go", connectionId: "bridge-opencode-go", kind: "opencode-go", label: "OpenCode Go" },
-  { id: "opencode", connectionId: "bridge-opencode-zen", kind: "opencode-zen", label: "OpenCode Zen" },
-  { id: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
-  { id: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
-  { id: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" }
+  { id: "openrouter", integrationId: "openrouter", connectionId: "bridge-openrouter", kind: "openrouter", label: "OpenRouter" },
+  { id: "opencode-go", integrationId: "opencode", connectionId: "bridge-opencode-go", kind: "opencode-go", label: "OpenCode Go" },
+  { id: "opencode", integrationId: "opencode", connectionId: "bridge-opencode-zen", kind: "opencode-zen", label: "OpenCode Zen" },
+  { id: "openai", integrationId: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
+  { id: "tavily", integrationId: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
+  { id: "exa", integrationId: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" }
 ];
 var BRIDGE_PROVIDER_IDS = BRIDGE_PROVIDERS.map((provider) => provider.id);
 var BRIDGE_ROWS = new Map(BRIDGE_PROVIDERS.map((provider) => [provider.id, provider]));

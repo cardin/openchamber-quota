@@ -289,3 +289,15 @@
 **Decision:** Give the self-contained plugin its own manifest and version it with the extension in the existing merge release. The tag exposes `src/opencode-plugin/` as a standalone OpenCode package. OpenChamber continues to manage the bundled copy when installed through its extension UI.
 
 **Rationale:** The two installs use the same bundle and release version. A separate npm publication would require registry ownership and publishing setup; the extension ZIP is not an OpenCode package target.
+
+## ADR-029: Share OpenCode's single sign-in for Go and Zen
+
+**Status:** Accepted (2026-12-01).
+
+**Context:** OpenCode V2 replaced its separate Go and Zen integrations with one **OpenCode** sign-in (`integration.connection.active("opencode")`); the plugin's `opencode-go` integration id no longer resolves. A Go subscription and Console pay-as-you-go usage are billed from that one account, while a Go-less account still has a valid credential for Zen.
+
+**Decision:** Resolve both bridge rows from the `opencode` integration: the Go row keeps its own provider key, connection id, schedule and adapter, but shares `integrationId` with Zen (ADR-014's credential mapping still applies). When the shared credential is rejected by both Go endpoints, report Go as unconfigured rather than an authentication failure, because the likely cause is no Go entitlement; Zen reports the real credential failure. Console `go/status` product and meters still decide the values.
+
+**Alternatives rejected:** Keeping a separate `opencode-go` integration lookup (unconfigured forever on V2); showing a non-Go account's Go row as an auth error in Quota settings (false failure the user cannot fix); listing a Go row with invented zero usage (violates ADR-021).
+
+**Consequences:** Go appears whenever the signed-in OpenCode account has an active Go plan, with no second login. A revoked shared credential is visible through Zen's row; the Go row hides instead of duplicating the failure.

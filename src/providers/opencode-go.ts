@@ -14,6 +14,19 @@ const CONSOLE_PRODUCTS = new Set(["go", "go-plus", "go-teams"]);
 const remainingPercent = (usedPercent: number): number =>
   Math.min(100, Math.max(0, 100 - usedPercent));
 
+const isGoProduct = (payload: unknown): boolean => {
+  const product = asRecord(payload)?.product;
+  return typeof product === "string" && CONSOLE_PRODUCTS.has(product);
+};
+
+/**
+ * Go and Zen share OpenCode's one sign-in (ADR-029), so a credential that is
+ * valid for Zen but has no Go entitlement is a setup state, not an auth
+ * failure. Hiding the Go row keeps that case out of Quota settings.
+ */
+const notActive = (): HttpError =>
+  new HttpError("not_configured", "OpenCode Go is not active for this OpenCode account.");
+
 const parseConsoleWindows = (payload: unknown): QuotaWindow[] => {
   const body = asRecord(payload);
   if (typeof body?.product !== "string" || !CONSOLE_PRODUCTS.has(body.product)) return [];
@@ -41,7 +54,7 @@ export const openCodeGoAdapter: Adapter = {
   minIntervalMs: PROVIDER_MIN_INTERVAL_MS,
   fetch: async (connection, context) => {
     const token = connection.secret.apiKey ?? connection.secret.accessToken;
-    if (!token) throw new HttpError("not_configured", "Sign in to OpenCode Go in OpenCode.");
+    if (!token) throw new HttpError("not_configured", "Sign in to OpenCode, then refresh.");
     const requestOptions = {
       headers: {
         Accept: "application/json",
@@ -55,8 +68,10 @@ export const openCodeGoAdapter: Adapter = {
     };
     // Prefer Console precision, but the Go API can supply a reset for an inactive 5h meter.
     let consoleWindows: QuotaWindow[] = [];
+    let consoleStatus: unknown = null;
     try {
       const status = await context.requestJson("https://opencode.ai/console/api/go/status", requestOptions);
+      consoleStatus = status.body;
       consoleWindows = parseConsoleWindows(status.body);
     } catch (error) {
       if (error instanceof HttpError && error.code === "rate_limited") throw error;
@@ -70,8 +85,9 @@ export const openCodeGoAdapter: Adapter = {
       const response = await context.requestJson("https://opencode.ai/zen/go/v1/usage", requestOptions);
       usage = asRecord(asRecord(response.body)?.usage);
     } catch (error) {
-      if (!consoleWindows.length || (error instanceof HttpError && error.code === "rate_limited")) {
-        throw error;
+      if (error instanceof HttpError && error.code === "rate_limited") throw error;
+      if (!consoleWindows.length) {
+        throw error instanceof HttpError && error.code === "auth" ? notActive() : error;
       }
     }
     const windows: QuotaWindow[] = [];
@@ -104,7 +120,11 @@ export const openCodeGoAdapter: Adapter = {
         durationSeconds: field.seconds,
       });
     }
-    if (!windows.length) throw new HttpError("bad_response", "OpenCode Go returned no usable windows.");
+    if (!windows.length) {
+      throw isGoProduct(consoleStatus)
+        ? new HttpError("bad_response", "OpenCode Go returned no usable windows.")
+        : notActive();
+    }
     return { windows, caps: [], balances: [] };
   },
 };

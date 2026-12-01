@@ -40,6 +40,7 @@ Use a [release tag that includes the plugin package](docs/RELEASE.md#opencode-pl
 
 **OpenRouter, OpenCode Go, OpenCode Zen, OpenAI, Tavily, and Exa.**
 
+- OpenCode Go and OpenCode Zen use the one OpenCode sign-in; Go appears when your account has a Go plan
 - OpenAI quota requires a ChatGPT sign-in in OpenCode
 - Exa team credits require a Team Management service key, not a regular search key.
 
