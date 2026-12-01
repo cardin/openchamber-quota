@@ -13,7 +13,7 @@ import {
 } from "../../core/normalize.ts";
 import { barState, stateClass } from "./status.ts";
 import { providerIcon } from "./icons.ts";
-import { collapsedItemMode, isBalanceVisible, normalizeCollapsedMode } from "../preferences.ts";
+import { collapsedItemMode, isBalanceVisible, isBridgeWaitingPlaceholder, normalizeCollapsedMode } from "../preferences.ts";
 import { hasStaleNotice, bridgeWaitingMessage } from "../../core/snapshot-merge.ts";
 import { escapeAttr, escapeHtml } from "./html.ts";
 import { renderWarning } from "./warning.ts";
@@ -237,7 +237,7 @@ export const renderProvider = (
   collapsedMode = "least-remaining",
 ): string => {
   const historical = hasStaleNotice(provider);
-  const waiting = provider.error?.message === bridgeWaitingMessage;
+  const waiting = isBridgeWaitingPlaceholder(provider);
   const details: string[] = [];
   if (provider.state === "error" && !waiting) {
     const retryAt = provider.error?.retryAt;
@@ -271,7 +271,7 @@ export const renderProvider = (
   }
   if (waiting) {
     return open(`<div class="quota-row quota-row-line quota-window-status" role="status">
-      <span class="quota-status-text">Waiting for the next scheduled refresh.</span>
+      <span class="quota-status-text">${label(bridgeWaitingMessage)}</span>
     </div>`);
   }
   if (provider.state === "error") return open("");
