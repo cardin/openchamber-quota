@@ -52,8 +52,8 @@ describe("US3 integration", () => {
     expect(html).toContain("quota-historical");
     expect(html).toContain("width:35.00%");
     expect(html).toContain("past");
-    expect(html).toContain("Sampled 1h ago; the reset time has passed.");
-    expect(html).toContain("Last sampled 1h ago.");
+    expect(html).toContain("The reset time has passed.");
+    expect(html.match(/sampled 1h ago\./gi)).toHaveLength(1);
     expect(html).not.toContain("quota-benchmark");
     expect(html).not.toContain("Refreshing…");
     expect(html).not.toContain("next reset");

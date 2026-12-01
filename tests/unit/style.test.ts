@@ -32,8 +32,4 @@ describe("panel style contract", () => {
     expect(css).toMatch(/quota-spinner \{[^}]*animation: quota-spin/);
     expect(css).toContain("@keyframes quota-spin");
   });
-
-  test("window status text starts at the bar column", () => {
-    expect(css).toMatch(/quota-status-text\s*\{[^}]*grid-column:\s*2 \/ -1/);
-  });
 });

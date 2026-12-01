@@ -76,13 +76,6 @@
   .quota-row-line { display: grid; grid-template-columns: max-content minmax(40px, 1fr) auto auto; align-items: center; gap: 6px; padding: 2px 0; width: 100%; min-width: 0; }
   .quota-window-rows { display: grid; grid-template-columns: 52px minmax(0, 1fr) max-content max-content; align-items: center; gap: 2px 6px; width: 100%; min-width: 0; }
   .quota-window-rows .quota-row-window { display: contents; }
-  .quota-window-rows .quota-status-text {
-    grid-column: 2 / -1;
-    font-size: 11px;
-    color: var(--oc-muted, inherit);
-    white-space: nowrap;
-    overflow-wrap: anywhere;
-  }
   .quota-row-window.quota-window-error,
   .quota-window-rows .quota-row-window.quota-window-error {
     display: grid;
@@ -92,9 +85,6 @@
     align-items: center;
   }
   .quota-window-error .quota-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .quota-window-rows > .quota-window-status {
-    grid-column: 1 / -1;
-  }
   .quota-window-status:not(.quota-row-window) {
     display: block;
     width: 100%;

@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { providerIcon } from "../../src/section/view/icons.ts";
 
 describe("provider icons", () => {
-  test("Exa uses the brand logomark", () => {
+  test("Exa uses the four foreground facets without the enclosing shape", () => {
     const icon = providerIcon("exa");
     expect(icon).toContain('class="quota-exa-mark"');
-    expect(icon).toContain('viewBox="0 0 182 182"');
-    expect(icon).toContain("M150.5 14.1064");
-    expect(icon).not.toContain("<circle");
+    expect(icon).toContain('fill="currentColor"');
+    const path = icon.match(/<path d="([^"]+)"/)?.[1];
+    expect(path?.match(/M/g)).toHaveLength(4);
+    expect(path).not.toContain("M150.5 14.1064");
   });
 
   test("OpenCode uses the two-tone brand mark", () => {
