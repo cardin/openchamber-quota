@@ -306,6 +306,23 @@ describe("display", () => {
     expect(renderProvider(provider, DEFAULT_SELECTION, NOW)).toContain("Rate limited. Last sampled 4m ago.");
   });
 
+  test("a cached reading waiting for refresh keeps its quota and shows one notice", () => {
+    const message = "Waiting for the next scheduled refresh.";
+    const provider = {
+      ...bridgeProviderFixture(3),
+      fetchedAt: new Date(NOW - 9 * 60_000).toISOString(),
+      error: { code: "provider_error" as const, message },
+    };
+    const expanded = renderProvider(provider, DEFAULT_SELECTION, NOW);
+    expect(expanded).toContain("data-historical");
+    const collapsed = renderProvider(provider, DEFAULT_SELECTION, NOW, true);
+    expect(collapsed).toContain('data-collapsed-window="primary"');
+    for (const html of [expanded, collapsed]) {
+      expect(html).toContain(`${message} Last sampled 9m ago.`);
+      expect(html.split(message)).toHaveLength(2);
+    }
+  });
+
   test("a selected cap and a same-ID balance remain distinct summary choices", () => {
     const fixture = fixtureSnapshot().providers[0];
     const provider = {

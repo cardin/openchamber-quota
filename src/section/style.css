@@ -41,7 +41,6 @@
   .quota-spinner { width: 10px; height: 10px; box-sizing: border-box; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: quota-spin .8s linear infinite; }
   @keyframes quota-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .quota-spinner { animation: none; border-right-color: currentColor; opacity: .6; } }
-  :root[data-oc-theme="dark"] .quota-tavily-mark { fill: #FFFCF6; }
   button {
     border: 1px solid var(--oc-border, color-mix(in srgb, CanvasText 22%, transparent));
     border-radius: var(--oc-radius, 6px);
