@@ -124,18 +124,21 @@ describe("display", () => {
     expect(html).toContain('class="quota-provider-chevron"');
   });
 
-  test("an expired window keeps a historical sampled bar and age", () => {
-    const html = renderWindow(
-      { id: "rolling", label: "5h", remainingPercent: 90, resetAt: "2026-11-23T11:59:00Z", durationSeconds: 18_000 },
-      DEFAULT_SELECTION,
-      NOW,
-      "2026-11-23T11:00:00Z",
-    );
+  test("an expired window keeps a historical sampled bar and one provider age", () => {
+    const provider = {
+      ...bridgeProviderFixture(3),
+      fetchedAt: "2026-11-23T11:00:00Z",
+      windows: [
+        { id: "rolling", label: "5h", remainingPercent: 90, resetAt: "2026-11-23T11:59:00Z", durationSeconds: 18_000 },
+      ],
+    };
+    const html = renderProvider(provider, DEFAULT_SELECTION, NOW);
     expect(html).toContain("quota-historical");
     expect(html).toContain('<span class="quota-label">5h</span>');
     expect(html).toContain("width:90.00%");
     expect(html).toContain(">past<");
-    expect(html).toContain("Sampled 1h ago; the reset time has passed.");
+    expect(html).toContain("The reset time has passed.");
+    expect(html.match(/sampled 1h ago\./gi)).toHaveLength(1);
     expect(html).not.toContain("refreshing…");
     expect(html).not.toContain("quota-benchmark");
     expect(html).not.toContain("resets ");
@@ -308,18 +311,21 @@ describe("display", () => {
 
   test("a cached reading waiting for refresh keeps its quota and shows one notice", () => {
     const message = "Waiting for the next scheduled refresh.";
+    const fixture = bridgeProviderFixture(3);
     const provider = {
-      ...bridgeProviderFixture(3),
+      ...fixture,
+      windows: [...fixture.windows, { ...fixture.windows[0], id: "weekly", label: "7d" }],
       fetchedAt: new Date(NOW - 9 * 60_000).toISOString(),
       error: { code: "provider_error" as const, message },
     };
     const expanded = renderProvider(provider, DEFAULT_SELECTION, NOW);
-    expect(expanded).toContain("data-historical");
+    expect(expanded.match(/data-historical="true"/g)).toHaveLength(2);
     const collapsed = renderProvider(provider, DEFAULT_SELECTION, NOW, true);
     expect(collapsed).toContain('data-collapsed-window="primary"');
     for (const html of [expanded, collapsed]) {
       expect(html).toContain(`${message} Last sampled 9m ago.`);
       expect(html.split(message)).toHaveLength(2);
+      expect(html.match(/sampled 9m ago\./gi)).toHaveLength(1);
     }
   });
 

@@ -270,7 +270,7 @@
 
 ## ADR-026: Release every merge with a release-only tag commit
 
-**Status:** Accepted (2026-11-30).
+**Status:** Superseded by [ADR-028](#adr-028-version-the-default-branch-before-release).
 
 **Context:** Every merge to the default branch should produce a GitHub release and increment the semantic version. The default branch `master` is protected with admin enforcement, so a workflow cannot commit a version bump back to it. The repository had no release automation or tags.
 
@@ -289,6 +289,13 @@
 **Decision:** Give the self-contained plugin its own manifest and version it with the extension in the existing merge release. The tag exposes `src/opencode-plugin/` as a standalone OpenCode package. OpenChamber continues to manage the bundled copy when installed through its extension UI.
 
 **Rationale:** The two installs use the same bundle and release version. A separate npm publication would require registry ownership and publishing setup; the extension ZIP is not an OpenCode package target.
+## ADR-028: Version the default branch before release
+
+**Status:** Accepted (2026-12-01).
+
+**Decision:** Keep `master` protected and as the default branch. Each release PR updates both manifests and checks in the generated bundles. CI validates the version and tags the merged commit, then publishes its ZIP and checksum. Conventional commits still suggest the next version locally; CI publishes the version in the manifests.
+
+**Rationale:** A plain Git install reads the default branch, so the same version and bundles must be present there and at its release tag. No workflow writes to the protected branch.
 
 ## ADR-029: Share OpenCode's single sign-in for Go and Zen
 

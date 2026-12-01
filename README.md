@@ -14,12 +14,12 @@ See what you have left, when it resets, and whether you’re on pace—without l
 Requires **OpenChamber 2.8.0 or later** on web or desktop. Not available in VS Code.
 OpenCode and the OpenChamber server must run on the same machine to refresh OpenCode-backed quotas.
 
-1. Go to **Settings → Extensions → Add extension** and select this folder or a ZIP of it.
+1. Go to **Settings → Extensions → Add extension** and enter `https://github.com/cardin/openchamber-quota`, select this folder, or upload a release ZIP.
 2. Approve the local service and OpenCode plugin.
 3. Connect your providers in OpenCode CLI
 4. Reopen OpenChamber and look for **Quotas** in **Work Status**. If it’s hidden, use **Choose sections**.
 
-Published builds are on [GitHub Releases](https://github.com/cardin/openchamber-quota/releases); each ZIP is the extension folder with a SHA-256 checksum.
+The plain Git URL follows the default branch. To install a specific release, append `#vX.Y.Z` to the URL or use its ZIP from [GitHub Releases](https://github.com/cardin/openchamber-quota/releases).
 
 ### Configure the plugin directly in OpenCode
 
@@ -35,6 +35,8 @@ If you manage the plugin yourself, replace its local directory entry in `opencod
 ```
 
 Use a [release tag that includes the plugin package](docs/RELEASE.md#opencode-plugin). Keep your other plugin entries. The OpenChamber extension is still needed to display quotas; if it already manages the bundled plugin on this OpenCode server, skip the manual entry.
+
+OpenChamber’s **Install into OpenCode** button adds the bundled plugin’s absolute path to the global config, including when the extension was installed from GitHub. To use the remote package, replace the local entry with the tagged entry above and advance its tag when upgrading the extension.
 
 ## Supported providers
 

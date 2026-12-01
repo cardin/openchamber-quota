@@ -35,15 +35,6 @@ const providerTitle = (
   </button></h3>`;
 };
 
-const historicalLabel = (
-  fetchedAt: string | undefined,
-  now: number,
-  expired: boolean,
-): string => {
-  const age = formatAge(fetchedAt, now);
-  return expired ? `Sampled ${age}; the reset time has passed.` : `Sampled ${age}.`;
-};
-
 const windowIssue = (window: QuotaWindow, historical: boolean): string | undefined => {
   if (window.error) return window.error.message || "Quota unavailable.";
   if (typeof window.remainingPercent !== "number" || !Number.isFinite(window.remainingPercent)) {
@@ -58,7 +49,6 @@ export const renderWindow = (
   window: QuotaWindow,
   selection: DisplaySelection,
   now: number,
-  fetchedAt?: string,
   historical = false,
   providerId = "",
 ): string => {
@@ -86,18 +76,15 @@ export const renderWindow = (
       : `${percent.toFixed(0)}%`;
 
   if (expired || historical) {
-    const age = historicalLabel(fetchedAt, now, expired);
+    const resetNote = expired ? "The reset time has passed." : "";
     return `
     <div class="quota-row quota-row-line quota-row-window quota-historical" data-window="${escapeAttr(window.id)}" data-historical="true">
       <span class="quota-label">${label(window.label)}</span>
-      <div class="quota-bar" role="img" aria-label="${escapeAttr(window.label)} last sampled ${escapeAttr(percent.toFixed(0))}% ${mode}; ${escapeAttr(age)}">
+      <div class="quota-bar" role="img" aria-label="${escapeAttr(window.label)} last sampled ${escapeAttr(percent.toFixed(0))}% ${mode}${expired ? `. ${resetNote}` : ""}">
         <span class="quota-fill" style="width:${percent.toFixed(2)}%"></span>
       </div>
       <span class="quota-value">${escapeHtml(rawValue)}</span>
-      <span class="quota-reset" title="${escapeAttr(age)}">${expired ? "past" : ""}</span>
-    </div>
-    <div class="quota-row quota-row-line quota-window-status" role="status">
-      <span class="quota-status-text">${escapeHtml(age)}</span>
+      <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${expired ? "past" : ""}</span>
     </div>`;
   }
 
@@ -238,6 +225,7 @@ export const renderProvider = (
 ): string => {
   const historical = hasStaleNotice(provider);
   const waiting = isBridgeWaitingPlaceholder(provider);
+  const sampleAge = provider.fetchedAt ? `Last sampled ${formatAge(provider.fetchedAt, now)}.` : "";
   const details: string[] = [];
   if (provider.state === "error" && !waiting) {
     const retryAt = provider.error?.retryAt;
@@ -246,8 +234,7 @@ export const renderProvider = (
       : "";
     details.push(`${provider.error?.message ?? "Could not load quota."}${retry}`);
   } else if (historical && provider.error) {
-    const age = provider.fetchedAt ? ` Last sampled ${formatAge(provider.fetchedAt, now)}.` : "";
-    details.push(`${provider.error.message}${age}`);
+    details.push([provider.error.message, sampleAge].filter(Boolean).join(" "));
   }
   if (collapsed && provider.state === "ok") {
     for (const window of provider.windows) {
@@ -282,8 +269,14 @@ export const renderProvider = (
 
   const windows = provider.windows.length
     ? `<div class="quota-window-rows">${provider.windows
-        .map((window) => renderWindow(window, selection, now, provider.fetchedAt, historical, provider.connectionId))
+        .map((window) => renderWindow(window, selection, now, historical, provider.connectionId))
         .join("")}</div>`
+    : "";
+  const ageNotice = !historical && sampleAge &&
+    provider.windows.some((window) => !windowIssue(window, false) && isWindowExpired(window, now))
+    ? `<div class="quota-row quota-row-line quota-window-status" role="status">
+        <span class="quota-status-text">${label(sampleAge)}</span>
+      </div>`
     : "";
   const caps = provider.caps.map((cap) => renderCap(cap, selection.quotaDisplay)).join("");
   const balances = visibleBalances(provider.balances).map(renderBalance).join("");
@@ -291,5 +284,5 @@ export const renderProvider = (
     !windows && !caps && !balances && !warning
       ? `<div class="quota-empty">No quota windows reported.</div>`
       : "";
-  return open(`${windows}${caps}${balances}${empty}`);
+  return open(`${windows}${caps}${balances}${ageNotice}${empty}`);
 };

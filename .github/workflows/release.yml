@@ -5,29 +5,45 @@ on:
     branches:
       - master
       - main
+  pull_request:
+    branches:
+      - master
+      - main
   workflow_dispatch:
-    inputs:
-      bump:
-        description: Version bump
-        required: true
-        default: auto
-        type: choice
-        options:
-          - auto
-          - patch
-          - minor
-          - major
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref_name }}
-  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  version-check:
+    name: Check release version
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - env:
+          RELEASE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: bun scripts/release/check-version.ts
+      - run: bun install --frozen-lockfile
+      - name: Check committed bundles
+        run: |
+          git ls-files --error-unmatch -- src/section/main.js src/settings/main.js src/service/main.js src/opencode-plugin/index.js
+          bun run build
+          git diff --exit-code -- src/section/main.js src/settings/main.js src/service/main.js src/opencode-plugin/index.js
+
   release:
-    if: github.ref_name == 'master' || github.ref_name == 'main'
+    if: github.event_name != 'pull_request' && (github.ref_name == 'master' || github.ref_name == 'main')
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Check out
@@ -43,42 +59,24 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Determine next version
+      - name: Validate release version
         id: version
-        env:
-          BUMP: ${{ github.event.inputs.bump || 'auto' }}
-        run: bun scripts/release/next-version.ts --bump="$BUMP"
+        run: bun scripts/release/check-version.ts
 
       - name: Check for an existing release
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
-          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+          TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
         run: |
           set -euo pipefail
-          echo "stop=false" >> "$GITHUB_OUTPUT"
-          if [ "${{ steps.version.outputs.skip }}" != "true" ]; then
-            exit 0
-          fi
-          echo "stop=true" >> "$GITHUB_OUTPUT"
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if [[ "$TAG_EXISTS" == true ]] && gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists."
-            exit 0
+            echo "stop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stop=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "Tag $TAG exists without a release; recreating the release."
-          git checkout --detach "$TAG"
-          git archive --format=zip --prefix=openchamber-quota/ \
-            -o "openchamber-quota-${TAG}.zip" HEAD
-          sha256sum "openchamber-quota-${TAG}.zip" > "openchamber-quota-${TAG}.zip.sha256"
-          gh release create "$TAG" \
-            --title "$TAG" \
-            --generate-notes \
-            ${PREVIOUS_TAG:+--notes-start-tag="$PREVIOUS_TAG"} \
-            --latest \
-            --verify-tag \
-            "openchamber-quota-${TAG}.zip" \
-            "openchamber-quota-${TAG}.zip.sha256"
 
       - name: Typecheck
         if: steps.guard.outputs.stop != 'true'
@@ -96,45 +94,12 @@ jobs:
         if: steps.guard.outputs.stop != 'true'
         run: PW_CHANNEL=chromium bun run test:a11y
 
-      - name: Set release version
-        if: steps.guard.outputs.stop != 'true'
-        run: bun scripts/release/set-version.ts "${{ steps.version.outputs.version }}"
-
       - name: Build bundles
         if: steps.guard.outputs.stop != 'true'
-        run: bun run build
-
-      - name: Smoke-test the packaged OpenCode plugin
-        if: steps.guard.outputs.stop != 'true'
         run: |
-          set -euo pipefail
-          smoke_dir=$(mktemp -d)
-          npm pack ./src/opencode-plugin --pack-destination "$smoke_dir"
-          cd "$smoke_dir"
-          npm install --offline --ignore-scripts --no-audit --no-fund ./*.tgz
-          node --input-type=module -e '
-            import assert from "node:assert/strict";
-            import plugin from "openchamber-quota-opencode";
-            assert.equal(plugin.id, "openchamber.quota-display");
-            assert.equal(typeof plugin.setup, "function");
-          '
-
-      - name: Create release commit and tag
-        if: steps.guard.outputs.stop != 'true'
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json \
-            src/section/main.js \
-            src/settings/main.js \
-            src/service/main.js \
-            src/opencode-plugin/package.json \
-            src/opencode-plugin/index.js
-          git commit -m "chore(release): $TAG [skip release]"
-          git tag -a "$TAG" -m "$TAG"
+          git ls-files --error-unmatch -- src/section/main.js src/settings/main.js src/service/main.js src/opencode-plugin/index.js
+          bun run build
+          git diff --exit-code -- src/section/main.js src/settings/main.js src/service/main.js src/opencode-plugin/index.js
 
       - name: Publish release
         if: steps.guard.outputs.stop != 'true'
@@ -142,17 +107,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+          TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
         run: |
           set -euo pipefail
-          cleanup() {
-            gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 \
-              || git push origin ":refs/tags/$TAG" >/dev/null 2>&1 \
-              || true
-          }
-          trap cleanup ERR
-          git push origin "refs/tags/$TAG"
+          if [[ "$TAG_EXISTS" != true ]]; then
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$TAG" -m "$TAG"
+            git push origin "refs/tags/$TAG"
+          fi
           git archive --format=zip --prefix=openchamber-quota/ \
-            -o "openchamber-quota-${TAG}.zip" HEAD
+            -o "openchamber-quota-${TAG}.zip" "$TAG"
           sha256sum "openchamber-quota-${TAG}.zip" > "openchamber-quota-${TAG}.zip.sha256"
           gh release create "$TAG" \
             --title "$TAG" \
@@ -162,4 +127,3 @@ jobs:
             --verify-tag \
             "openchamber-quota-${TAG}.zip" \
             "openchamber-quota-${TAG}.zip.sha256"
-          trap - ERR
