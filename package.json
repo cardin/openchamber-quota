@@ -1,6 +1,6 @@
 {
   "name": "openchamber-quota-display",
-  "version": "0.2.4",
+  "version": "0.3.2",
   "license": "MIT",
   "private": true,
   "type": "module",
