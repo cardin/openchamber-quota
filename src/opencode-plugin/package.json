@@ -1,0 +1,12 @@
+{
+  "name": "openchamber-quota-opencode",
+  "version": "0.2.4",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js"
+  ]
+}

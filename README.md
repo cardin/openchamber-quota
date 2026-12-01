@@ -21,6 +21,21 @@ OpenCode and the OpenChamber server must run on the same machine to refresh Open
 
 Published builds are on [GitHub Releases](https://github.com/cardin/openchamber-quota/releases); each ZIP is the extension folder with a SHA-256 checksum.
 
+### Configure the plugin directly in OpenCode
+
+If you manage the plugin yourself, replace its local directory entry in `opencode.jsonc` with the tagged GitHub package:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "git+https://github.com/cardin/openchamber-quota.git#vX.Y.Z::path:src/opencode-plugin"
+  ]
+}
+```
+
+Use a [release tag that includes the plugin package](docs/RELEASE.md#opencode-plugin). Keep your other plugin entries. The OpenChamber extension is still needed to display quotas; if it already manages the bundled plugin on this OpenCode server, skip the manual entry.
+
 ## Supported providers
 
 **OpenRouter, OpenCode Go, OpenCode Zen, OpenAI, Tavily, and Exa.**

@@ -104,6 +104,21 @@ jobs:
         if: steps.guard.outputs.stop != 'true'
         run: bun run build
 
+      - name: Smoke-test the packaged OpenCode plugin
+        if: steps.guard.outputs.stop != 'true'
+        run: |
+          set -euo pipefail
+          smoke_dir=$(mktemp -d)
+          npm pack ./src/opencode-plugin --pack-destination "$smoke_dir"
+          cd "$smoke_dir"
+          npm install --offline --ignore-scripts --no-audit --no-fund ./*.tgz
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import plugin from "openchamber-quota-opencode";
+            assert.equal(plugin.id, "openchamber.quota-display");
+            assert.equal(typeof plugin.setup, "function");
+          '
+
       - name: Create release commit and tag
         if: steps.guard.outputs.stop != 'true'
         env:
@@ -116,6 +131,7 @@ jobs:
             src/section/main.js \
             src/settings/main.js \
             src/service/main.js \
+            src/opencode-plugin/package.json \
             src/opencode-plugin/index.js
           git commit -m "chore(release): $TAG [skip release]"
           git tag -a "$TAG" -m "$TAG"

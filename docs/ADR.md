@@ -279,3 +279,13 @@
 **Alternatives rejected:** Release-PR automation (does not release every merge); committing the bump to `master` (blocked by branch protection); a PAT or GitHub App bypass (adds a hidden credential and weakens branch protection); tagging the merge commit without a versioned tree (the release source would keep the old package version).
 
 **Consequences:** `master`'s `package.json` is not updated by releases; release tags carry the bumped version. Every merge produces a tag and release. Reruns skip an existing release. Release tags are not ancestors of `master`, so use `git tag --list 'v*' --sort=-v:refname` rather than `git describe` to find the latest version.
+
+## ADR-027: Distribute the OpenCode plugin from release tags
+
+**Status:** Accepted (2026-12-01).
+
+**Context:** A machine-specific plugin directory makes OpenCode config hard to share. OpenCode V2 can load a Git package pinned to a tag and scoped to a repository subdirectory.
+
+**Decision:** Give the self-contained plugin its own manifest and version it with the extension in the existing merge release. The tag exposes `src/opencode-plugin/` as a standalone OpenCode package. OpenChamber continues to manage the bundled copy when installed through its extension UI.
+
+**Rationale:** The two installs use the same bundle and release version. A separate npm publication would require registry ownership and publishing setup; the extension ZIP is not an OpenCode package target.
