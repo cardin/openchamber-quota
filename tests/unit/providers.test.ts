@@ -221,6 +221,61 @@ describe("provider adapters", () => {
     ]);
   });
 
+  test("opencode go hides a shared OpenCode sign-in without a Go entitlement", async () => {
+    const fetchGo = openCodeGoAdapter.fetch(connection("opencode-go", { accessToken: "shared" }), {
+      ...context(() => ({})),
+      requestJson: async () => {
+        throw new HttpError("auth", "The provider rejected the credential.", 403);
+      },
+    });
+    await expect(fetchGo).rejects.toMatchObject({
+      code: "not_configured",
+      message: "OpenCode Go is not active for this OpenCode account.",
+    });
+  });
+
+  test("opencode go hides a Console account without a Go product", async () => {
+    const requested: string[] = [];
+    const result = openCodeGoAdapter.fetch(connection("opencode-go", { accessToken: "shared" }), {
+      ...context(() => ({})),
+      requestJson: async (url) => {
+        requested.push(url);
+        if (url.endsWith("/console/api/go/status")) {
+          return { status: 200, body: { product: "zen", access: { meters: {} } } };
+        }
+        throw new HttpError("auth", "The provider rejected the credential.", 403);
+      },
+    });
+    await expect(result).rejects.toMatchObject({ code: "not_configured" });
+    expect(requested).toEqual([
+      "https://opencode.ai/console/api/go/status",
+      "https://opencode.ai/zen/go/v1/usage",
+    ]);
+  });
+
+  test("opencode go reports a bad response for an active Go plan without meters", async () => {
+    const result = openCodeGoAdapter.fetch(connection("opencode-go", { accessToken: "shared" }), {
+      ...context(() => ({})),
+      requestJson: async (url) => ({
+        status: 200,
+        body: url.endsWith("/console/api/go/status")
+          ? { product: "go", access: { meters: {} } }
+          : { usage: {} },
+      }),
+    });
+    await expect(result).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  test("opencode go keeps network failures when Console and the fallback both fail", async () => {
+    const result = openCodeGoAdapter.fetch(connection("opencode-go", { accessToken: "shared" }), {
+      ...context(() => ({})),
+      requestJson: async () => {
+        throw new HttpError("network", "Could not reach the provider.");
+      },
+    });
+    await expect(result).rejects.toMatchObject({ code: "network" });
+  });
+
   test("opencode go falls back to API-key usage when Console refuses the key", async () => {
     const requested: string[] = [];
     const result = await openCodeGoAdapter.fetch(connection("opencode-go", { apiKey: "oc" }), {

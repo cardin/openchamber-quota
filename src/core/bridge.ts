@@ -9,7 +9,10 @@ export type BridgeProviderId =
   | "exa";
 
 export type BridgeProviderRow = {
+  /** Quota provider key: schedule state, descriptor list and selection. */
   id: BridgeProviderId;
+  /** OpenCode integration that owns the credential (ADR-029). */
+  integrationId: string;
   connectionId: string;
   kind: ProviderKind;
   label: string;
@@ -17,16 +20,16 @@ export type BridgeProviderRow = {
 
 /**
  * Stable selection keys for the credentials OpenCode owns. The OpenCode
- * key is what the plugin resolves; the connection id is what the Quotas
- * snapshot uses.
+ * integration is what the plugin resolves; the connection id is what the
+ * Quotas snapshot uses. Go and Zen share OpenCode's single sign-in.
  */
 export const BRIDGE_PROVIDERS: readonly BridgeProviderRow[] = [
-  { id: "openrouter", connectionId: "bridge-openrouter", kind: "openrouter", label: "OpenRouter" },
-  { id: "opencode-go", connectionId: "bridge-opencode-go", kind: "opencode-go", label: "OpenCode Go" },
-  { id: "opencode", connectionId: "bridge-opencode-zen", kind: "opencode-zen", label: "OpenCode Zen" },
-  { id: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
-  { id: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
-  { id: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" },
+  { id: "openrouter", integrationId: "openrouter", connectionId: "bridge-openrouter", kind: "openrouter", label: "OpenRouter" },
+  { id: "opencode-go", integrationId: "opencode", connectionId: "bridge-opencode-go", kind: "opencode-go", label: "OpenCode Go" },
+  { id: "opencode", integrationId: "opencode", connectionId: "bridge-opencode-zen", kind: "opencode-zen", label: "OpenCode Zen" },
+  { id: "openai", integrationId: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
+  { id: "tavily", integrationId: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
+  { id: "exa", integrationId: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" },
 ];
 
 export const BRIDGE_PROVIDER_IDS: readonly BridgeProviderId[] = BRIDGE_PROVIDERS.map(

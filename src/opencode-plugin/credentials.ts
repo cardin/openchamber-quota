@@ -97,6 +97,15 @@ const ENV_FALLBACK: Partial<Record<string, string>> = {
   exa: "EXA_API_KEY",
 };
 
+/**
+ * Zen and Go share OpenCode's one sign-in, so their setup hint names that
+ * sign-in rather than a provider that has no separate login (ADR-029).
+ */
+const signInMessage = (row: BridgeProviderRow): string =>
+  row.integrationId === "opencode"
+    ? "Sign in to OpenCode, then refresh."
+    : `Sign in to ${row.label} in OpenCode, then refresh.`;
+
 const envCredential = (name: string): OpenCodeCredential | undefined => {
   const value = process.env[name];
   return typeof value === "string" && value.length > 0
@@ -188,14 +197,14 @@ export const resolveSelectedCredentials = async (
   const outcomes = new Map<string, CredentialOutcome>();
   for (const row of ids ?? BRIDGE_PROVIDERS) {
     try {
-      const active = await integration.connection.active(row.id);
+      const active = await integration.connection.active(row.integrationId);
       if (!active) {
-        const fallback = ENV_FALLBACK[row.id] ? envCredential(ENV_FALLBACK[row.id]!) : undefined;
+        const fallback = ENV_FALLBACK[row.integrationId] ? envCredential(ENV_FALLBACK[row.integrationId]!) : undefined;
         if (fallback) {
           outcomes.set(row.id, credentialToConnection(row, fallback, now));
           continue;
         }
-        outcomes.set(row.id, unconfigured(`Sign in to ${row.label} in OpenCode, then refresh.`));
+        outcomes.set(row.id, unconfigured(signInMessage(row)));
         continue;
       }
       if (active.type !== "credential") {
@@ -204,7 +213,7 @@ export const resolveSelectedCredentials = async (
           outcomes.set(row.id, credentialToConnection(row, env, now));
           continue;
         }
-        const fallback = ENV_FALLBACK[row.id] ? envCredential(ENV_FALLBACK[row.id]!) : undefined;
+        const fallback = ENV_FALLBACK[row.integrationId] ? envCredential(ENV_FALLBACK[row.integrationId]!) : undefined;
         if (fallback) {
           outcomes.set(row.id, credentialToConnection(row, fallback, now));
           continue;
@@ -217,12 +226,12 @@ export const resolveSelectedCredentials = async (
       }
       const credential = await integration.connection.resolve(active);
       if (!credential) {
-        outcomes.set(row.id, unconfigured(`Sign in to ${row.label} in OpenCode, then refresh.`));
+        outcomes.set(row.id, unconfigured(signInMessage(row)));
         continue;
       }
       outcomes.set(row.id, credentialToConnection(row, credential, now));
     } catch {
-      const fallback = ENV_FALLBACK[row.id] ? envCredential(ENV_FALLBACK[row.id]!) : undefined;
+      const fallback = ENV_FALLBACK[row.integrationId] ? envCredential(ENV_FALLBACK[row.integrationId]!) : undefined;
       if (fallback) {
         outcomes.set(row.id, credentialToConnection(row, fallback, now));
         continue;
