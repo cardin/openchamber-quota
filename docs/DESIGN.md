@@ -8,6 +8,8 @@ Quotas is a separate Session/Work Status section; Quota settings is a Pages page
 
 `src/section/` renders secret-free snapshots and polls snapshot/settings every five seconds; it refreshes on mount, manual action and reset. `src/settings/` edits revisioned server-shared settings. `src/service/` caches snapshots, publishes the bridge descriptor, admits all-provider cycles and merges complete results. `src/opencode-plugin/` resolves only the six OpenCode credentials, schedules each provider once, fetches inside OpenCode and posts secret-free complete results over the bridge.
 
+Warning details float below their icon on hover/focus instead of taking a grid row. The section includes any tooltip overflow in its reported iframe height without shifting provider rows or bars.
+
 The self-contained plugin bundle uses runtime built-ins only. Standalone OpenCode 2.4.2 loaded it and published six-provider cycles without credentials. Managed delivery, a complete live cycle, OpenAI, Zen, Tavily and remote OpenCode are verified; Exa credit verification was skipped by the owner. Credential events share the scheduler; the provider-set lock and loopback guard serialize coordinator takeover ([ADR-018](ADR.md#adr-018-make-the-plugin-coordinator-lock-provider-set-aware), [ADR-019](ADR.md#adr-019-serialize-quota-coordinator-takeover)).
 
 ## Acquisition and scheduling

@@ -16,7 +16,7 @@
   h2, h3 { margin: 0; }
   h2 { font-size: 14px; }
   h3 { font-size: 13px; font-weight: 400; margin: 7px 0 2px; color: var(--oc-fg, inherit); }
-  .quota-provider-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+  .quota-provider-heading { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
   .quota-provider h3 { display: flex; align-items: center; position: relative; }
   .quota-provider-toggle { position: relative; display: flex; align-items: center; width: calc(100% + 20px); min-width: 0; box-sizing: border-box; margin-left: -20px; padding: 0 0 0 20px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .quota-provider-toggle:hover { background: transparent; }
@@ -78,6 +78,7 @@
   .quota-window-rows .quota-row-window { display: contents; }
   .quota-row-window.quota-window-error,
   .quota-window-rows .quota-row-window.quota-window-error {
+    position: relative;
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: 52px minmax(0, 1fr);
@@ -137,7 +138,7 @@
   }
   .quota-meta { font-size: 12px; color: var(--oc-muted, inherit); font-variant-numeric: tabular-nums; }
   .quota-row-balance { display: flex; justify-content: space-between; align-items: baseline; }
-  .quota-section-warning { display: grid; }
+  .quota-section-warning { position: relative; display: grid; }
   .body-refresh .quota-section-warning { padding-right: 24px; }
   .quota-warning-trigger {
     display: inline-grid;
@@ -158,19 +159,22 @@
   }
   .quota-warning-tooltip {
     display: none;
-    grid-column: 1 / -1;
-    justify-self: start;
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 10;
+    width: max-content;
     box-sizing: border-box;
     max-width: min(100%, 30em);
     padding: 4px 7px;
     border-radius: var(--oc-radius, 6px);
     background: var(--oc-elevated, Canvas);
     color: var(--oc-fg, CanvasText);
+    box-shadow: 0 2px 8px var(--oc-border, color-mix(in srgb, CanvasText 22%, transparent));
     white-space: pre-line;
     overflow-wrap: anywhere;
   }
-  .quota-provider-heading .quota-warning-tooltip { justify-self: end; }
-  .quota-window-error .quota-warning-tooltip { grid-column: 2; }
+  .quota-section-warning .quota-warning-tooltip { left: 0; right: auto; }
   .quota-warning-trigger:is(:hover, :focus) + .quota-warning-tooltip,
   .quota-warning-tooltip:hover { display: block; }
   .quota-row-loading { color: var(--oc-muted, inherit); font-size: 12px; padding: 4px 0; }

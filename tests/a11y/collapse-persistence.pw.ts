@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SettingsService } from "../../src/service/settings.ts";
+import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 import { bridgeProviderFixture } from "../fixtures/bridge.ts";
 
 const origin = "https://quota.persistence.test";
@@ -48,6 +49,9 @@ const hostPage = `<!doctype html>
         reply({ type: "result", id: req.id, ok: true });
       } else if (req.type === "toast") {
         window.lastToast = req.payload.message;
+        reply({ type: "result", id: req.id, ok: true });
+      } else if (req.type === "resize") {
+        document.querySelector("iframe").style.height = req.payload.height + "px";
         reply({ type: "result", id: req.id, ok: true });
       } else if (req.type === "service-request") {
         const { path, method, body } = req.payload;
@@ -155,4 +159,63 @@ test("providers retain their individual collapse state when Quotas reopens", asy
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a floating warning stays inside a short iframe without moving its provider row", async ({ context }) => {
+  const sectionBundle = execFileSync("bun", [
+    "build", "src/section/main.ts", "--target", "browser", "--format", "iife",
+  ], { encoding: "utf8", timeout: 5_000 });
+  const provider = {
+    ...bridgeProviderFixture(3),
+    fetchedAt: new Date(Date.now() - 9 * 60_000).toISOString(),
+    error: { code: "provider_error", message: "Waiting for the next scheduled refresh." },
+  };
+  await context.route(`${origin}/**`, async (route) => {
+    switch (new URL(route.request().url()).pathname) {
+      case "/":
+        return route.fulfill({ contentType: "text/html", body: hostPage.replace('width="420"', 'width="320"') });
+      case "/section":
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><style>${sectionCss}</style><div id="root"></div><script src="/section.js"></script>`,
+        });
+      case "/section.js":
+        return route.fulfill({ contentType: "text/javascript", body: sectionBundle });
+      case "/snapshot":
+        return route.fulfill({ json: { version: 1, generatedAt: new Date().toISOString(), providers: [provider] } });
+      case "/settings":
+        return route.fulfill({ json: {
+          version: 1, revision: 0,
+          selection: { ...DEFAULT_SELECTION, collapsedProviders: [provider.connectionId] },
+        } });
+      case "/refresh":
+        return route.fulfill({ status: 202, json: { accepted: true } });
+      default:
+        return route.fulfill({ status: 404 });
+    }
+  });
+  const page = await context.newPage();
+  await page.goto(origin);
+  const quotas = page.frameLocator('iframe[title="Quotas"]');
+  const heading = quotas.locator(".quota-provider-heading");
+  const warning = quotas.getByRole("button", { name: "OpenAI quota warning" });
+  const details = quotas.getByRole("tooltip");
+  await expect(warning).toBeVisible();
+  await expect(details).toBeHidden();
+  const headingBefore = await heading.boundingBox();
+  await warning.hover();
+  await expect(details).toBeVisible();
+  await expect(details).toContainText("Last sampled 9m ago.");
+  await expect.poll(() => details.evaluate((element) => element.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+  expect(await heading.boundingBox()).toEqual(headingBefore);
+  expect(await details.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.mouse.move(0, 0, { steps: 10 });
+  await expect(details).toBeHidden();
+  await warning.focus();
+  await expect(details).toBeVisible();
+  await expect.poll(() => details.evaluate((element) => element.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+  expect(await heading.boundingBox()).toEqual(headingBefore);
+  await warning.evaluate((element) => (element as HTMLElement).blur());
+  await expect(details).toBeHidden();
+  await page.close();
 });
