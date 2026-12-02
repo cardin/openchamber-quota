@@ -32,4 +32,12 @@ describe("panel style contract", () => {
     expect(css).toMatch(/quota-spinner \{[^}]*animation: quota-spin/);
     expect(css).toContain("@keyframes quota-spin");
   });
+
+  test("warning details float outside the grid instead of inserting a row", () => {
+    expect(css).toMatch(/\.quota-warning-tooltip \{[^}]*position: absolute;/);
+    expect(css).toMatch(/\.quota-warning-tooltip \{[^}]*top: 100%;[^}]*right: 0;/);
+    expect(css).toMatch(/\.quota-warning-tooltip \{[^}]*max-width: min\(100%, 30em\);/);
+    expect(css).toMatch(/\.quota-provider-heading \{[^}]*position: relative;/);
+    expect(css).toContain(".quota-warning-trigger:is(:hover, :focus) + .quota-warning-tooltip");
+  });
 });

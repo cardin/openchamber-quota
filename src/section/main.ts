@@ -120,7 +120,14 @@ const scheduleReset = (next: Snapshot): void => {
 const reportHeight = (): void => {
   const body = document.body;
   if (!body) return;
-  const height = Math.ceil(body.getBoundingClientRect().height);
+  // Tooltips float above the rows. Include their extent in the iframe height
+  // without inserting a row or moving the sampled bars.
+  const bodyBox = body.getBoundingClientRect();
+  const bottom = Math.max(bodyBox.bottom, ...Array.from(
+    root.querySelectorAll<HTMLElement>(".quota-warning-tooltip"),
+    (tooltip) => tooltip.getBoundingClientRect().bottom,
+  ));
+  const height = Math.ceil(bottom - bodyBox.top);
   if (!Number.isFinite(height) || height < 1 || height === lastHeight) return;
   lastHeight = height;
   void host.setHeight(height).catch(() => {
@@ -250,6 +257,10 @@ const render = (): void => {
 if (typeof ResizeObserver === "function") {
   const observer = new ResizeObserver(scheduleHeightReport);
   observer.observe(root);
+}
+
+for (const event of ["pointerover", "pointerout", "focusin", "focusout"]) {
+  root.addEventListener(event, scheduleHeightReport);
 }
 
 host.onStatusControl((event) => {

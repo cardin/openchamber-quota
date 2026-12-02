@@ -332,9 +332,14 @@ test("shared display controls and transient/stale statuses are accessible", asyn
   await expect(networkWarning).toBeVisible();
   await expect(networkDetails).toBeHidden();
   await expect(staleDetails).toBeHidden();
+  const staleBeforeHover = await staleWarning.boundingBox();
+  const bodyBeforeHover = await page.locator("body").boundingBox();
   await networkWarning.hover();
   await expect(networkDetails).toBeVisible();
   await expect(networkDetails).toContainText("OpenRouter did not respond");
+  expect(await staleWarning.boundingBox()).toEqual(staleBeforeHover);
+  expect(await page.locator("body").boundingBox()).toEqual(bodyBeforeHover);
+  await expect(networkDetails).toHaveCSS("position", "absolute");
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
   );
