@@ -2,7 +2,7 @@ import { describe, expect, jest, test } from "bun:test";
 import { BridgeLoop } from "../../src/opencode-plugin/index.ts";
 import type { CredentialOutcome } from "../../src/opencode-plugin/credentials.ts";
 import { PluginScheduler } from "../../src/opencode-plugin/scheduler.ts";
-import { BRIDGE_PROVIDERS } from "../../src/core/bridge.ts";
+import { BRIDGE_PROVIDERS, bridgeRowsForIntegration } from "../../src/core/bridge.ts";
 import type { BridgeDescriptor, BridgeState } from "../../src/core/types.ts";
 import { NOW, RESET } from "../fixtures/provider.ts";
 
@@ -151,6 +151,37 @@ const setup = (
 };
 
 describe("plugin bridge loop", () => {
+  test("credential events map an integration to every bridge row that shares it", () => {
+    expect(bridgeRowsForIntegration("opencode").map((row) => row.id)).toEqual(["opencode-go", "opencode"]);
+    expect(bridgeRowsForIntegration("openai").map((row) => row.id)).toEqual(["openai"]);
+    expect(bridgeRowsForIntegration("missing")).toEqual([]);
+  });
+
+  test("a credential event clears the failure state of every shared row", async () => {
+    const { loop, scheduler, advance } = setup(async (id) => {
+      if (id === "opencode-go" || id === "opencode") {
+        return { ok: false, state: "error", code: "bad_response", message: "Unreadable." };
+      }
+      return outcomes(id);
+    });
+    await loop.tick();
+    await loop.trigger(null);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      advance(900_000);
+      await loop.trigger(null);
+    }
+    const failed = scheduler.exportState().providers;
+    expect(failed["opencode-go"]!.failures).toBe(5);
+    expect(failed.opencode!.failures).toBe(5);
+
+    advance(1_000);
+    await loop.credentialEvent(["opencode-go", "opencode"]);
+    const cleared = scheduler.exportState().providers;
+    expect(cleared["opencode-go"]!.failures).toBe(0);
+    expect(cleared.opencode!.failures).toBe(0);
+    loop.stop();
+  });
+
   test("a hung credential lookup times out and does not hold the next cycle", async () => {
     jest.useFakeTimers();
     const { loop, posts, advance } = setup(async () => new Promise<CredentialOutcome>(() => {}));

@@ -5,7 +5,11 @@ import { BRIDGE_PROVIDER_IDS } from "../../src/core/bridge.ts";
 import type { ProviderSnapshot } from "../../src/core/types.ts";
 import { NOW } from "../fixtures/provider.ts";
 
-const entry = (state: "ok" | "error" = "ok", retryAt?: string): ProviderSnapshot => ({
+const entry = (
+  state: "ok" | "error" = "ok",
+  retryAt?: string,
+  code: "auth" | "rate_limited" = "rate_limited",
+): ProviderSnapshot => ({
   connectionId: "bridge-openrouter",
   kind: "openrouter",
   label: "OpenRouter",
@@ -18,7 +22,13 @@ const entry = (state: "ok" | "error" = "ok", retryAt?: string): ProviderSnapshot
   fetchedAt: state === "ok" ? new Date(NOW).toISOString() : undefined,
   refreshing: false,
   ...(state === "error"
-    ? { error: { code: "rate_limited" as const, message: "Rate limited.", ...(retryAt ? { retryAt } : {}) } }
+    ? {
+        error: {
+          code,
+          message: code === "auth" ? "Rejected." : "Rate limited.",
+          ...(retryAt ? { retryAt } : {}),
+        },
+      }
     : {}),
 });
 
@@ -149,12 +159,67 @@ describe("plugin scheduler", () => {
     }
   });
 
-  test("manual and event triggers honor failure backoff without a Retry-After", async () => {
+  test("manual and event triggers bypass the failure backoff but keep the 30-second floor", async () => {
     const scheduler = new PluginScheduler();
-    await scheduler.run("openrouter", 300_000, () => NOW, async () => entry("error"));
-    expect(scheduler.eligible("openrouter", NOW + 30_000, "manual")).toBe(false);
-    expect(scheduler.eligible("openrouter", NOW + 30_000, "event")).toBe(false);
-    expect(scheduler.eligible("openrouter", NOW + 60_000, "manual")).toBe(true);
+    scheduler.importState({
+      version: 1,
+      providers: {
+        openrouter: {
+          lastAttemptAt: NOW,
+          nextAllowedAt: NOW + 900_000,
+          retryAt: null,
+          failures: 5,
+        },
+      },
+    });
+    expect(scheduler.eligible("openrouter", NOW + 5_000, "manual")).toBe(false);
+    expect(scheduler.eligible("openrouter", NOW + 30_000, "manual")).toBe(true);
+    expect(scheduler.eligible("openrouter", NOW + 30_000, "event")).toBe(true);
+
+    // A manual attempt inside the floor defers the next poll to the floor, not
+    // to the backed-off wait.
+    expect(await scheduler.run("openrouter", 300_000, () => NOW + 5_000, async () => entry(), {
+      reason: "manual",
+    })).toBeNull();
+    expect(scheduler.exportState().providers.openrouter!.nextAllowedAt).toBe(NOW + 30_000);
+  });
+
+  test("auth failures keep the normal cadence without escalating", async () => {
+    let now = NOW;
+    const scheduler = new PluginScheduler();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await scheduler.run("openai", 300_000, () => now, async () => entry("error", undefined, "auth"));
+      const state = scheduler.exportState().providers.openai!;
+      expect(state.failures).toBe(0);
+      expect(state.nextAllowedAt).toBe(now + 300_000);
+      now = state.nextAllowedAt;
+    }
+  });
+
+  test("an auth result still honors Retry-After", async () => {
+    const scheduler = new PluginScheduler();
+    const retryAt = new Date(NOW + 60_000).toISOString();
+    await scheduler.run("openai", 300_000, () => NOW, async () => entry("error", retryAt, "auth"));
+    const state = scheduler.exportState().providers.openai!;
+    expect(state.failures).toBe(0);
+    expect(state.retryAt).toBe(NOW + 60_000);
+  });
+
+  test("a credential change clears the failure state", async () => {
+    let now = NOW;
+    const scheduler = new PluginScheduler();
+    for (let failure = 0; failure < 5; failure++) {
+      await scheduler.run("openai", 300_000, () => now, async () => entry("error"));
+      now = scheduler.exportState().providers.openai!.nextAllowedAt;
+    }
+    const before = scheduler.exportState().providers.openai!;
+    expect(before.failures).toBe(5);
+    scheduler.credentialChanged("openai");
+    const after = scheduler.exportState().providers.openai!;
+    expect(after.failures).toBe(0);
+    expect(after.retryAt).toBeNull();
+    expect(after.nextAllowedAt).toBe(before.lastAttemptAt! + 30_000);
+    expect(scheduler.eligible("openai", before.lastAttemptAt! + 30_000, "event")).toBe(true);
   });
 
   test("persists only nonsecret schedule times and restores them", async () => {
