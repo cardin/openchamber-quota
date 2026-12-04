@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
-import { BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming, isBridgeProviderId } from "../core/bridge.ts";
+import { BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming, bridgeRowsForIntegration } from "../core/bridge.ts";
 import { pluginStatePath } from "../core/bridge-path.ts";
 import { bridgeWaitingMessage } from "../core/snapshot-merge.ts";
 import type {
@@ -311,8 +311,11 @@ export class BridgeLoop {
     }
   }
 
-  /** Credential changes are picked up by the next actual fetch (T038). */
-  async credentialEvent(): Promise<void> {
+  /** Clear the failure state an auth rejection caused, then run one cycle. */
+  async credentialEvent(ids?: readonly BridgeProviderId[]): Promise<void> {
+    if (ids) {
+      for (const id of ids) this.scheduler.credentialChanged(id);
+    }
     await this.trigger(null, this.bound, this.lastState, "event");
   }
 
@@ -586,8 +589,8 @@ const plugin = {
     timer.unref?.();
     beat.unref?.();
     const events = new AbortController();
-    const refreshCredentials = (): void => {
-      void loop?.credentialEvent().catch(() => undefined);
+    const refreshCredentials = (ids: readonly BridgeProviderId[]): void => {
+      void loop?.credentialEvent(ids).catch(() => undefined);
     };
     if (ctx.event) {
       const stream = ctx.event;
@@ -596,7 +599,8 @@ const plugin = {
           types: ["credential.updated", "credential.switched"],
           signal: events.signal,
         })) {
-          if (isBridgeProviderId(event.data?.integrationID)) refreshCredentials();
+          const rows = bridgeRowsForIntegration(event.data?.integrationID ?? "");
+          if (rows.length > 0) refreshCredentials(rows.map((row) => row.id));
         }
       })().catch(() => undefined);
     }

@@ -308,3 +308,15 @@
 **Alternatives rejected:** Keeping a separate `opencode-go` integration lookup (unconfigured forever on V2); showing a non-Go account's Go row as an auth error in Quota settings (false failure the user cannot fix); listing a Go row with invented zero usage (violates ADR-021).
 
 **Consequences:** Go appears whenever the signed-in OpenCode account has an active Go plan, with no second login. A revoked shared credential is visible through Zen's row; the Go row hides instead of duplicating the failure.
+
+## ADR-030: Do not back off credential failures or delay their recovery
+
+**Status:** Accepted (2026-12-04).
+
+**Context:** Five consecutive `auth` failures put OpenAI at the fifteen-minute backoff cap. The user then signed in successfully, but the `credential.updated` event and the manual refresh were both rejected by that backoff, so the panel kept showing "OpenCode could not read the OpenAI credential" for about ten more minutes. The failing attempts never reached OpenAI's quota endpoint: credential resolution threw first, so there was no provider request to rate-limit. Waiting cannot fix a rejected credential; only a credential change can, and OpenCode already emits that change.
+
+**Decision:** Only fetch failures count toward the one-to-fifteen-minute exponential backoff. An `auth` result keeps the normal five-minute cadence and does not escalate. Manual and credential-event triggers bypass the failure backoff but keep the 30-second floor, and every trigger still honors `Retry-After` (capped at 24 hours). A `credential.updated` or `credential.switched` event clears the failure state of every bridge row that shares the changed integration (Go and Zen share OpenCode's sign-in, [ADR-029](#adr-029-share-opencodes-single-sign-in-for-go-and-zen)) before the event-triggered cycle.
+
+**Alternatives rejected:** One backoff for every error (simple, but delays recovery after the user fixes the cause); removing backoff for all errors (would hammer providers during a real outage); waiting for the next poll only (up to five minutes of stale auth error after sign-in).
+
+**Consequences:** Recovery after a sign-in is bounded by the 30-second floor instead of the failure backoff. A permanently broken credential is retried at the normal five-minute cadence rather than escalating. `Retry-After` and the backoff for genuine fetch failures still protect providers. The scheduler test that asserted manual/event obey the failure backoff is replaced.

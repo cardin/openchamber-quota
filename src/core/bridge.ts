@@ -57,6 +57,10 @@ export const isBridgeConnectionId = (id: string): boolean =>
 export const isBridgeProviderId = (value: unknown): value is BridgeProviderId =>
   typeof value === "string" && (BRIDGE_PROVIDER_IDS as readonly string[]).includes(value);
 
+/** Every bridge row that resolves credentials from one OpenCode integration (ADR-029). */
+export const bridgeRowsForIntegration = (integrationID: string): BridgeProviderRow[] =>
+  BRIDGE_PROVIDERS.filter((provider) => provider.integrationId === integrationID);
+
 export const BridgeTiming = {
   fetchIntervalMs: 300_000,
   statePollMs: 1_000,

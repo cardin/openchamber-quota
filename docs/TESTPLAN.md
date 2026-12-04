@@ -28,6 +28,8 @@ The Go adapter regression test verifies that a missing Console 5h reset is recov
 
 Shared sign-in tests (ADR-029) verify that the Go and Zen rows resolve the `opencode` integration, that a missing sign-in names OpenCode once, and that a credential rejected by both Go endpoints is reported as not configured while network and bad-response failures keep their codes. Live confirmation that the current shared sign-in reads Go meters is pending an OpenCode restart after installing this build; Zen already reads with that sign-in.
 
+Credential-recovery scheduling (ADR-030) is covered by `tests/unit/plugin-scheduler.test.ts`: `auth` never escalates the failure count, manual and credential-event triggers bypass the failure backoff while keeping the 30-second floor and `Retry-After`, and a credential change clears the provider's failure state.
+
 ## Manual verification
 
 The 2026-11-24 OpenChamber 2.8.0 baseline passed the guest package check and host round-trip. Host fixtures covered missing/expired windows, isolated provider errors, mount/manual/periodic/reset refresh, no refresh while collapsed, session switching, restart, caps/balances and secret-free snapshots. The 0.2.x checks covered Remaining/Used, removal of the TLS setting, the key visibility eye and hidden unverified providers. Live checks passed for the three README setup options, including the Go missing-5h fallback; the user confirmed the quickstart and session switch.
