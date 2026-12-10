@@ -27,6 +27,8 @@ Shared sign-in tests (ADR-029) verify that Go and Zen resolve the `opencode` int
 
 Credential-recovery scheduling (ADR-030) is covered by `tests/unit/plugin-scheduler.test.ts`: `auth` never escalates the failure count, manual and credential-event triggers bypass the failure backoff while keeping the 30-second floor and `Retry-After`, and a credential change clears the provider's failure state.
 
+Reconnect coverage checks that a scheduled wait keeps a recent cached reading quiet, preserves known provider failures, and still marks readings stale at ten minutes. The Playwright collapse test also checks that the Quotas header controls work after a project switch with the iframe still mounted.
+
 ## Accessibility
 
 Playwright uses the real section/settings CSS with light and dark host tokens: contrast (4.5:1 text, 3:1 bars), the even-use marker, settings-only auth details, the provider-header hit area, shared display controls, row warnings on hover/focus, and the 320px header `⚠` control. Other host themes and higher zoom levels remain unverified.

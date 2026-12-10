@@ -18,7 +18,7 @@ The plugin must support OpenRouter, OpenCode Go, OpenCode Zen, OpenAI, Tavily an
 
 The approved plugin reads only the declared providers’ credentials inside OpenCode, including Tavily and Exa environment credentials. It sends only usage to the service. Quota settings accepts no keys for the six providers. Custom provider endpoints and service-stored provider keys are not supported.
 
-Providers that were never configured, or whose credential fails authentication, are never listed in the Quotas panel; authentication failures appear only in Quota settings. When none are signed in, the panel shows a sign-in hint. A cached provider waiting for its next attempt stays listed as stale; a never-read waiting placeholder or a never-connected plugin shows one restart notice instead of provider rows.
+Providers that were never configured, or whose credential fails authentication, are never listed in the Quotas panel; authentication failures appear only in Quota settings. When none are signed in, the panel shows a sign-in hint. Waiting for the next attempt after reconnecting keeps a fresh cached reading visible without a warning or a last-updated message. Known provider errors and stale readings retain their notices. A never-read waiting placeholder or a never-connected plugin shows one restart notice instead of provider rows.
 
 OpenChamber’s Extensions settings disclose the local service and the plugin’s full OpenCode access before approval. If the plugin has not connected after approval, the panel and settings ask for an OpenCode or OpenChamber restart. A plugin outage keeps eligible last readings; rejecting or disabling the package prevents service refresh.
 
@@ -29,6 +29,8 @@ Old development data need not be migrated and must not be wiped automatically. S
 
 ## REQ 3
 The plugin must display its quota UI in OpenChamber's Session Panel. Use icon indicators for error and warning states instead of inline error text. Error-level panel conditions appear in a header control when the host supports status controls; clicking shows their details in a toast. Warning-level conditions stay in provider rows/settings and never trigger that control. Row-level warnings show details on hover or keyboard focus. Authentication failures in Quotas point to Quota settings; named authentication errors stay in the settings status table.
+
+Manual refresh remains available in the open Quotas panel when switching projects, unless service approval is required.
 
 ## REQ 4
 Users must be able to choose which supported providers to display and, for each provider with multiple quota windows, which windows to display. They must be able to reorder and collapse providers in Quotas. A collapsed row shows one configured reading, including Tavily's reported pay-as-you-go usage, or an applicable window comparison (least remaining or earliest reset). Quota settings saves that choice.

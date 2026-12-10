@@ -38,7 +38,7 @@ Use a [release tag that includes the plugin package](docs/RELEASE.md#opencode-pl
 
 OpenChamber’s **Install into OpenCode** button adds the bundled plugin’s absolute path to the global config, including when the extension was installed from GitHub. To use the remote package, replace the local entry with the tagged entry above and advance its tag when upgrading the extension.
 
-If “Waiting for the next scheduled refresh” keeps returning, check that the configured quota-plugin folder still exists. Config sync can restore an old machine's absolute path after a local correction; keep machine-specific paths in your sync tool's local overrides, preserving the other plugin entries. The reference quota plugin can keep working while this separate plugin fails to load.
+If Quotas keeps reporting that the OpenCode plugin is unavailable, check that the configured quota-plugin folder still exists. Config sync can restore an old machine's absolute path after a local correction; keep machine-specific paths in your sync tool's local overrides, preserving the other plugin entries. The reference quota plugin can keep working while this separate plugin fails to load.
 
 ## Supported providers
 

@@ -8,6 +8,7 @@ import {
 import { serverIdFor } from "../core/bridge-path.ts";
 import {
   bridgeUnavailableMessage,
+  isBridgeNotice,
   isStaleSample,
   markBridgePending,
   markBridgeUnavailable,
@@ -86,11 +87,11 @@ export class SnapshotService {
         this.lastSuccess.set(id, success(provider));
       }
       for (const provider of providers) {
-        // Until this process receives a bridge result, a restored sample is
-        // historical rather than a current reading.
+        // Until the bridge reconnects, mark restored readings as historical.
+        // Keep specific provider failures so a scheduled wait cannot erase them.
         this.providers.set(
           provider.connectionId,
-          provider.state === "ok" && provider.fetchedAt
+          provider.state === "ok" && provider.fetchedAt && (!provider.error || isBridgeNotice(provider.error))
             ? {
                 ...provider,
                 error: { code: "provider_error", message: bridgeUnavailableMessage },
