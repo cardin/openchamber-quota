@@ -6,6 +6,8 @@ Let users see how much quota they have left and when it resets without leaving O
 ## REQ 1
 For each displayed resetting window, show a colored quota bar, the even-use estimate, and the reset time. The estimate is the share that would remain or have been used if the window's quota were used evenly, on the same scale as the bar. If quota or reset time is missing, show a warning for that window; temporary unavailability counts as missing. If only the timing is missing, omit the estimate.
 
+When a longer window resets, it also resets the shorter windows that share its usage, so a shorter window shows the earliest reset among it and the longer windows above it, never a later one. A passed shared reset makes the shorter window historical like the window that reset.
+
 A spend cap or lifetime limit with a known maximum gets a bar without a reset or estimate; a prepaid balance is a number without a bar. Never invent a reset. A provider exposing none of these is ineligible under REQ 2.
 
 Default to showing quota remaining. Users can choose to show quota used instead in Quota settings.

@@ -3,6 +3,7 @@ import {
   benchmarkPercent,
   capRemainingPercent,
   clampPercent,
+  effectiveResetAt,
   formatRelative,
   formatResetShort,
   isWindowExpired,
@@ -81,5 +82,32 @@ describe("normalize", () => {
     expect(isWindowExpired({ resetAt: RESET }, NOW)).toBe(false);
     expect(isWindowExpired({ resetAt: RESET }, Date.parse(RESET))).toBe(true);
     expect(formatRelative(RESET, NOW)).toBe("in 12h");
+  });
+
+  test("a shorter window shares a longer window's earlier reset", () => {
+    const fiveHour = { resetAt: "2026-11-23T16:45:00Z", durationSeconds: 18_000 };
+    const weekly = { resetAt: "2026-11-23T12:52:00Z", durationSeconds: 604_800 };
+    expect(effectiveResetAt(fiveHour, [fiveHour, weekly])).toBe(weekly.resetAt);
+    expect(effectiveResetAt(weekly, [fiveHour, weekly])).toBe(weekly.resetAt);
+    expect(effectiveResetAt(fiveHour, [fiveHour])).toBe(fiveHour.resetAt);
+  });
+
+  test("a window keeps its own reset when nothing longer resets first", () => {
+    const fiveHour = { resetAt: "2026-11-23T16:45:00Z", durationSeconds: 18_000 };
+    const weekly = { resetAt: "2026-11-27T12:00:00Z", durationSeconds: 604_800 };
+    expect(effectiveResetAt(fiveHour, [fiveHour, weekly])).toBe(fiveHour.resetAt);
+    const samePeriod = { resetAt: "2026-11-23T13:00:00Z", durationSeconds: 18_000 };
+    expect(effectiveResetAt(fiveHour, [fiveHour, samePeriod])).toBe(fiveHour.resetAt);
+  });
+
+  test("a window without a usable reset or duration is left alone", () => {
+    const fiveHour = { resetAt: "2026-11-23T16:45:00Z", durationSeconds: 18_000 };
+    const weekly = { resetAt: "2026-11-23T12:52:00Z", durationSeconds: 604_800 };
+    expect(effectiveResetAt({ resetAt: "not-a-date" }, [weekly])).toBeUndefined();
+    expect(effectiveResetAt({ resetAt: fiveHour.resetAt }, [weekly])).toBe(fiveHour.resetAt);
+    expect(effectiveResetAt({ resetAt: fiveHour.resetAt, durationSeconds: 0 }, [weekly]))
+      .toBe(fiveHour.resetAt);
+    expect(effectiveResetAt(fiveHour, [{ resetAt: "not-a-date" }, { durationSeconds: 604_800 }]))
+      .toBe(fiveHour.resetAt);
   });
 });

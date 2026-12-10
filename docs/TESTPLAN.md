@@ -2,7 +2,7 @@
 
 ## Automated layers
 
-- **Unit** (`tests/unit/`): normalization and reset formatting, historical and unconfigured rendering, caps/balances, preferences and first-success reconciliation, plugin scheduling, refresh cleanup, plugin HTTP/credentials/errors/loop/lock takeover, bridge service/descriptor, snapshot merge, secrets, accessibility helpers, provider adapters, settings markup and release version selection.
+- **Unit** (`tests/unit/`): normalization (including shared window resets) and reset formatting, historical and unconfigured rendering, caps/balances, preferences and first-success reconciliation, plugin scheduling, refresh cleanup, plugin HTTP/credentials/errors/loop/lock takeover, bridge service/descriptor, snapshot merge, secrets, accessibility helpers, provider adapters, settings markup and release version selection.
 - **Contract** (`tests/contract/`): service auth, bridge auth isolation and complete-result validation, settings concurrency/persistence, all-provider refresh, and snapshot/provider/plugin coverage.
 - **Integration** (`tests/integration/`): six-source rendering, shared pre-data choices, selection persistence, historical, caps/balances and outage recovery with fixtures.
 - **Accessibility** (`tests/a11y/*.pw.ts`): Playwright contrast, tab order, shared controls, collapse persistence, two-client settings sync and transient settings recovery. Run `bun run test:a11y`; Chrome is the default (`PW_CHANNEL` overrides).
@@ -26,6 +26,8 @@ The Go adapter regression test verifies that a missing Console 5h reset is recov
 Shared sign-in tests (ADR-029) verify that Go and Zen resolve the `opencode` integration, that a missing sign-in names OpenCode once, and that a credential rejected by both Go endpoints is reported as not configured while network and bad-response failures keep their codes. Live confirmation that the shared sign-in reads Go meters is pending an OpenCode restart; Zen already reads with it.
 
 Credential-recovery scheduling (ADR-030) is covered by `tests/unit/plugin-scheduler.test.ts`: `auth` never escalates the failure count, manual and credential-event triggers bypass the failure backoff while keeping the 30-second floor and `Retry-After`, and a credential change clears the provider's failure state.
+
+Shared window resets (ADR-031) are covered by `tests/unit/normalize.test.ts` and `display.test.ts`: a shorter window shows and expires with an earlier longer-window reset, keeps its own schedule for the even-use estimate, and a window without a usable duration or reset time keeps its own.
 
 Reconnect coverage checks that a scheduled wait keeps a recent cached reading quiet, preserves known provider failures, and still marks readings stale at ten minutes. The Playwright collapse test also checks that the Quotas header controls work after a project switch with the iframe still mounted.
 

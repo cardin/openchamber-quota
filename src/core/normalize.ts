@@ -46,6 +46,34 @@ export const isWindowExpired = (
   return Number.isFinite(reset) && nowMs >= reset;
 };
 
+/**
+ * A provider that resets all usage with a longer window also resets every
+ * shorter window then (OpenAI's weekly reset clears the 5h window), so no
+ * shorter window may show a reset after one that resets it. Returns the
+ * window's own reset, or the earliest longer-window reset before it.
+ */
+export const effectiveResetAt = (
+  window: Pick<QuotaWindow, "resetAt" | "durationSeconds" | "error">,
+  windows: ReadonlyArray<Pick<QuotaWindow, "resetAt" | "durationSeconds" | "error">>,
+): string | undefined => {
+  const own = Date.parse(window.resetAt ?? "");
+  if (!Number.isFinite(own)) return undefined;
+  const duration = window.durationSeconds;
+  if (!duration || duration <= 0) return window.resetAt;
+  let earliest = own;
+  let reset = window.resetAt!;
+  for (const other of windows) {
+    const otherDuration = other.durationSeconds;
+    if (!otherDuration || otherDuration <= duration) continue;
+    const candidate = Date.parse(other.resetAt ?? "");
+    if (Number.isFinite(candidate) && candidate < earliest) {
+      earliest = candidate;
+      reset = other.resetAt!;
+    }
+  }
+  return reset;
+};
+
 export const formatRelative = (iso: string, nowMs: number): string => {
   const target = Date.parse(iso);
   if (!Number.isFinite(target)) return "unknown";
