@@ -8151,7 +8151,7 @@ var stale = (sample, message) => ({
   error: { code: "provider_error", message: sanitizeMessage(message) }
 });
 var transient = (error) => !error || !["auth", "not_configured"].includes(error.code);
-var bridgeLevel = (error) => error?.message === bridgeWaitingMessage || error?.message === bridgeUnavailableMessage || error?.message === bridgeNeverReadMessage;
+var isBridgeNotice = (error) => error?.message === bridgeWaitingMessage || error?.message === bridgeUnavailableMessage || error?.message === bridgeNeverReadMessage;
 var mergeBridgeResult = (state, incoming, now) => {
   const current = { ...state.current };
   const lastSuccess = { ...state.lastSuccess };
@@ -8161,8 +8161,14 @@ var mergeBridgeResult = (state, incoming, now) => {
     if (!provider)
       continue;
     const previous = current[row.connectionId];
-    if (provider.error?.message === bridgeWaitingMessage && previous && (previous.state === "unconfigured" || previous.error?.code === "auth")) {
-      continue;
+    const sample = lastSuccess[row.connectionId];
+    if (provider.error?.message === bridgeWaitingMessage) {
+      if (previous?.state === "unconfigured" || previous?.error && !isBridgeNotice(previous.error))
+        continue;
+      if (sample) {
+        current[row.connectionId] = clone(sample);
+        continue;
+      }
     }
     if (provider.state === "ok") {
       const fresh = clone(provider);
@@ -8177,13 +8183,12 @@ var mergeBridgeResult = (state, incoming, now) => {
     if (provider.state === "error" || provider.state === "loading") {
       const rejected = previous?.state === "unconfigured" || previous?.error?.code === "auth";
       if (rejected) {
-        if (bridgeLevel(provider.error))
+        if (isBridgeNotice(provider.error))
           continue;
         delete lastSuccess[row.connectionId];
         current[row.connectionId] = clone(provider);
         continue;
       }
-      const sample = lastSuccess[row.connectionId];
       if (sample && transient(provider.error)) {
         current[row.connectionId] = stale(sample, provider.error?.message ?? "The provider did not return a reading.");
       } else {
@@ -8203,7 +8208,7 @@ var markBridgeUnavailable = (state, now, message = bridgeUnavailableMessage, pre
       continue;
     const sample = state.lastSuccess[row.connectionId];
     if (sample) {
-      current[row.connectionId] = stale(sample, message);
+      current[row.connectionId] = existing?.state === "ok" && existing.error && !isBridgeNotice(existing.error) ? { ...existing, refreshing: false } : stale(sample, message);
       continue;
     }
     const attempted = existing !== undefined && existing.state !== "unconfigured" && existing.error?.code !== "not_configured";
@@ -8859,7 +8864,7 @@ class SnapshotService {
         this.lastSuccess.set(id, success(provider));
       }
       for (const provider of providers) {
-        this.providers.set(provider.connectionId, provider.state === "ok" && provider.fetchedAt ? {
+        this.providers.set(provider.connectionId, provider.state === "ok" && provider.fetchedAt && (!provider.error || isBridgeNotice(provider.error)) ? {
           ...provider,
           error: { code: "provider_error", message: bridgeUnavailableMessage }
         } : provider);

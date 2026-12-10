@@ -43,6 +43,16 @@ describe("snapshot merge", () => {
     expect(kept.error?.code).toBe("provider_error");
     expect(kept.error?.message).toContain("did not answer");
     expect(next.lastSuccess[failing[0].connectionId].fetchedAt).toBe(new Date(NOW).toISOString());
+
+    const waiting = {
+      ...failing[0],
+      error: { code: "provider_error" as const, message: bridgeWaitingMessage },
+    };
+    const deferred = mergeBridgeResult(next, [waiting], NOW + 120_000);
+    expect(deferred.current[waiting.connectionId]).toEqual(kept);
+    const disconnected = markBridgeUnavailable(next, NOW + 120_000);
+    const reconnected = mergeBridgeResult(disconnected, [waiting], NOW + 180_000);
+    expect(reconnected.current[waiting.connectionId]).toEqual(kept);
   });
 
   test("a fresh auth failure is shown instead of a stale success", () => {

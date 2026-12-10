@@ -24,16 +24,24 @@ const hostPage = `<!doctype html>
        "elevatedForeground active selectionForeground primaryForeground primaryText successText warningText " +
        "errorText infoText success warning error info font mono radius").split(" ").map(key => [key, "#777"])
     );
+    const ready = {
+      theme: { mode: "light", tokens }, locale: "en", directory: "/first", session: null,
+      surface: "status", connection: { connected: false, account: "" }, settings: {}, item: null,
+      features: { statusControls: true },
+    };
+    addEventListener("project-switch", (event) => {
+      document.getElementById("host-controls").replaceChildren();
+      ready.directory = event.detail;
+      document.querySelector("iframe").contentWindow.postMessage({
+        channel: "openchamber.sdk", v: 1, type: "ready", payload: ready,
+      }, "*");
+    });
     addEventListener("message", async (event) => {
       if (event.source !== document.querySelector("iframe").contentWindow) return;
       const req = event.data;
       const reply = (msg) => event.source.postMessage({ channel: req.channel, v: req.v, ...msg }, "*");
       if (req.type === "hello") {
-        reply({ type: "ready", payload: {
-          theme: { mode: "light", tokens }, locale: "en", directory: null, session: null,
-          surface: "status", connection: { connected: false, account: "" }, settings: {}, item: null,
-          features: { statusControls: true },
-        } });
+        reply({ type: "ready", payload: ready });
       } else if (req.type === "status-controls") {
         const box = document.getElementById("host-controls");
         box.replaceChildren(...req.payload.controls.map((control) => {
@@ -66,7 +74,7 @@ const hostPage = `<!doctype html>
   </script>
   <iframe title="Quotas" src="/section" sandbox="allow-scripts" width="420" height="350"></iframe>`;
 
-test("providers retain their individual collapse state when Quotas reopens", async ({ context }) => {
+test("Refresh survives a project switch and provider collapse survives reopening", async ({ context }) => {
   const sectionBundle = execFileSync("bun", [
     "build", "src/section/main.ts", "--target", "browser", "--format", "iife",
   ], { encoding: "utf8", timeout: 5_000 });
@@ -127,6 +135,16 @@ test("providers retain their individual collapse state when Quotas reopens", asy
     await warning.click();
     await expect.poll(() => first.page.evaluate(() => (window as { lastToast?: string }).lastToast))
       .toContain("A provider needs attention");
+
+    await first.page.evaluate(() => window.dispatchEvent(new CustomEvent("project-switch", { detail: "/second" })));
+    const refresh = first.page.getByRole("button", { name: "↻" });
+    await expect(refresh).toBeVisible();
+    await expect(warning).toBeVisible();
+    const refreshed = first.page.waitForResponse((response) =>
+      response.url() === `${origin}/refresh` && response.request().method() === "POST");
+    await refresh.click();
+    await refreshed;
+
     const saved = first.page.waitForResponse((response) =>
       response.url() === `${origin}/settings` &&
       response.request().method() === "PATCH" && response.status() === 200);

@@ -57,8 +57,8 @@ export const isLastSuccess = (provider: ProviderSnapshot): boolean =>
 const transient = (error: QuotaError | undefined): boolean =>
   !error || !["auth", "not_configured"].includes(error.code);
 
-/** Messages the service adds when the bridge itself, not the provider, is down. */
-const bridgeLevel = (error: QuotaError | undefined): boolean =>
+/** A bridge notice does not report the result of a provider fetch. */
+export const isBridgeNotice = (error: QuotaError | undefined): boolean =>
   error?.message === bridgeWaitingMessage ||
   error?.message === bridgeUnavailableMessage ||
   error?.message === bridgeNeverReadMessage;
@@ -80,9 +80,16 @@ export const mergeBridgeResult = (
     const provider = byId.get(row.connectionId);
     if (!provider) continue;
     const previous = current[row.connectionId];
-    if (provider.error?.message === bridgeWaitingMessage && previous &&
-      (previous.state === "unconfigured" || previous.error?.code === "auth")) {
-      continue;
+    const sample = lastSuccess[row.connectionId];
+    if (provider.error?.message === bridgeWaitingMessage) {
+      // A connected bridge that hasn't attempted a fetch reports nothing new
+      // about the provider. Let the service age the original sample normally.
+      if (previous?.state === "unconfigured" ||
+        (previous?.error && !isBridgeNotice(previous.error))) continue;
+      if (sample) {
+        current[row.connectionId] = clone(sample);
+        continue;
+      }
     }
     if (provider.state === "ok") {
       const fresh = clone(provider);
@@ -101,12 +108,11 @@ export const mergeBridgeResult = (
         // A real provider failure replaces the old auth notice with the new
         // connectivity outcome, without reviving rejected quota during a
         // later bridge outage.
-        if (bridgeLevel(provider.error)) continue;
+        if (isBridgeNotice(provider.error)) continue;
         delete lastSuccess[row.connectionId];
         current[row.connectionId] = clone(provider);
         continue;
       }
-      const sample = lastSuccess[row.connectionId];
       if (sample && transient(provider.error)) {
         current[row.connectionId] = stale(
           sample,
@@ -137,7 +143,10 @@ export const markBridgeUnavailable = (
 
     const sample = state.lastSuccess[row.connectionId];
     if (sample) {
-      current[row.connectionId] = stale(sample, message);
+      // Recovery from a bridge outage must not erase a known provider failure.
+      current[row.connectionId] = existing?.state === "ok" && existing.error && !isBridgeNotice(existing.error)
+        ? { ...existing, refreshing: false }
+        : stale(sample, message);
       continue;
     }
     const attempted = existing !== undefined &&

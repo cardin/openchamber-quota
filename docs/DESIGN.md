@@ -12,7 +12,7 @@ Quotas is a Work Status section; Quota settings is a Pages page. Both are server
 
 An OpenCode plugin reads the six providers' credentials inside OpenCode and sends complete readings to the service. Approval covers service and plugin together, and the service stores no provider keys ([ADR-025](ADR.md#adr-025-retire-custom-provider-support)). Refresh and failure rules are REQ 2 and [ADR-030](ADR.md#adr-030-do-not-back-off-credential-failures-or-delay-their-recovery); budgets are in [interfaces](INTERFACES.md) and [ADR-012](ADR.md#adr-012-refresh-all-providers-through-bounded-cache-aware-cycles).
 
-Quotas is independent of Usage visibility. Last-success samples keep their age and an out-of-date notice through outages and restarts; a cached provider waiting for its next attempt stays visible as stale, and expired windows stay historical.
+Quotas is independent of Usage visibility. Last-success samples keep their age through outages and restarts. A reconnect that reports a scheduled wait clears the bridge outage notice without changing the sample timestamp. The service still marks ten-minute-old readings as stale, and expired windows stay historical.
 
 ## Settings and discovery
 

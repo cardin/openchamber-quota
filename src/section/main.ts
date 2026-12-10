@@ -37,7 +37,8 @@ let controller: SnapshotController | null = null;
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
 let headerControl = false;
 let statusControlSupport = false;
-let publishedControls = "";
+let statusDirectory: string | null = null;
+let publishedControls: { key: string } | null = null;
 let warningToast = "";
 let lastHeight = 0;
 const pendingCollapse = new Map<string, boolean>();
@@ -149,17 +150,20 @@ const syncHeaderControls = async (details: string[]): Promise<void> => {
     { kind: "button" as const, id: "refresh", label: "↻" },
   ];
   const key = JSON.stringify(controls);
-  if (key === publishedControls) return;
-  publishedControls = key;
+  if (key === publishedControls?.key) return;
+  const publication = { key };
+  publishedControls = publication;
   try {
     await host.setStatusControls(controls);
+    if (disposed || publishedControls !== publication) return;
     if (!headerControl) {
       headerControl = true;
       render();
     }
   } catch {
+    if (disposed || publishedControls !== publication) return;
     statusControlSupport = false;
-    publishedControls = "";
+    publishedControls = null;
     if (headerControl) {
       headerControl = false;
       render();
@@ -300,11 +304,19 @@ window.addEventListener("pagehide", (event) => {
 
 host.onReady((context) => {
   applyHostReady(context, document.documentElement);
+  if (!started || context.directory !== statusDirectory) {
+    // OpenChamber retires the header controls on a directory change, even
+    // when it keeps this iframe mounted.
+    statusDirectory = context.directory;
+    statusControlSupport = context.features?.statusControls === true;
+    publishedControls = null;
+    headerControl = false;
+    if (started) render();
+  }
   if (started) return;
   started = true;
   void (async () => {
     try {
-      statusControlSupport = context.features?.statusControls === true;
       if (disposed) return;
       controller = new SnapshotController(
         call,
