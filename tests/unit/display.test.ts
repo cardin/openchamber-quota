@@ -144,6 +144,28 @@ describe("display", () => {
     expect(html).not.toContain("resets ");
   });
 
+  test("a shorter window resets and expires with a longer window's reset", () => {
+    const provider = {
+      ...bridgeProviderFixture(3),
+      windows: [
+        { id: "window-0", label: "5h", remainingPercent: 98, resetAt: "2026-11-23T16:45:00Z", durationSeconds: 18_000 },
+        { id: "window-1", label: "7d", remainingPercent: 0, resetAt: "2026-11-23T12:52:00Z", durationSeconds: 604_800 },
+      ],
+    };
+    const html = renderProvider(provider, DEFAULT_SELECTION, NOW);
+    expect(html.match(/>52m<\/span>/g)).toHaveLength(2);
+    expect(html).not.toContain(">4h 45m<");
+    expect(html).toContain("left:95.00%");
+
+    const afterReset = renderProvider(provider, DEFAULT_SELECTION, NOW + 60 * 60_000);
+    expect(afterReset.match(/data-historical="true"/g)).toHaveLength(2);
+    expect(afterReset.match(/>past<\/span>/g)).toHaveLength(2);
+
+    const collapsed = renderProvider(provider, DEFAULT_SELECTION, NOW, true, "earliest-reset");
+    expect(collapsed).toContain('data-collapsed-window="window-0"');
+    expect(collapsed).toContain(">52m<");
+  });
+
   test("a waiting provider uses a neutral status instead of a red error", () => {
     const provider = {
       ...fixtureSnapshot().providers[0],

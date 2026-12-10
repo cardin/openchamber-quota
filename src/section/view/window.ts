@@ -3,6 +3,7 @@ import {
   benchmarkPercent,
   capRemaining,
   capRemainingPercent,
+  effectiveResetAt,
   formatAge,
   formatAmount,
   formatRelativeShort,
@@ -51,6 +52,7 @@ export const renderWindow = (
   now: number,
   historical = false,
   providerId = "",
+  providerWindows: readonly QuotaWindow[] = [],
 ): string => {
   const issue = windowIssue(window, historical);
   if (issue) {
@@ -59,7 +61,8 @@ export const renderWindow = (
       ${renderWarning(`window-${providerId}:${window.id}`, `${window.label} quota warning`, issue)}
     </div>`;
   }
-  const expired = isWindowExpired(window, now);
+  const resetAt = effectiveResetAt(window, providerWindows) ?? window.resetAt;
+  const expired = isWindowExpired({ resetAt }, now);
   const remaining = window.remainingPercent!;
   const mode = selection.quotaDisplay;
   const showUsed = mode === "used";
@@ -91,8 +94,8 @@ export const renderWindow = (
   const benchmark = benchmarkPercent(window, now);
   const state = barState(remaining, benchmark, selection.cutoffPercent);
   const displayBenchmark = showUsed && benchmark !== null ? 100 - benchmark : benchmark;
-  const shortReset = formatResetShort(window.resetAt!, selection.resetTime, now);
-  const fullReset = formatReset(window.resetAt!, selection.resetTime, now);
+  const shortReset = formatResetShort(resetAt!, selection.resetTime, now);
+  const fullReset = formatReset(resetAt!, selection.resetTime, now);
   const benchmarkMark =
     displayBenchmark === null
       ? ""
@@ -140,17 +143,19 @@ const collapsedWindowRow = (
   selection: DisplaySelection,
   now: number,
   historical: boolean,
+  providerWindows: readonly QuotaWindow[] = [],
 ): string => {
-  const expired = isWindowExpired(window, now);
+  const resetAt = effectiveResetAt(window, providerWindows) ?? window.resetAt;
+  const expired = isWindowExpired({ resetAt }, now);
   const percent = selection.quotaDisplay === "used"
     ? 100 - window.remainingPercent!
     : window.remainingPercent!;
-  const reset = expired ? "past" : historical ? "" : !window.resetAt
+  const reset = expired ? "past" : historical ? "" : !resetAt
     ? "no reset"
-    : formatResetShort(window.resetAt, selection.resetTime, now);
+    : formatResetShort(resetAt, selection.resetTime, now);
   const summary = expired || historical
     ? "last sampled"
-    : window.resetAt ? `resets ${formatReset(window.resetAt, selection.resetTime, now)}` : "no reset";
+    : resetAt ? `resets ${formatReset(resetAt, selection.resetTime, now)}` : "no reset";
   return `<span class="quota-provider-summary${expired || historical ? " quota-historical" : ""}" data-collapsed-window="${escapeAttr(window.id)}" title="${escapeAttr(window.label)} ${percent.toFixed(0)}% ${selection.quotaDisplay}, ${escapeAttr(summary)}">
     <span class="quota-label">${label(window.label)}</span>
     <span class="quota-value">${percent.toFixed(0)}%</span>
@@ -178,9 +183,13 @@ export const collapsedSummary = (
     mode = normalizeCollapsedMode(mode, usable);
     let chosen: QuotaWindow | undefined;
     if (mode === "earliest-reset") {
+      const resetTime = (window: QuotaWindow): number => {
+        const resetAt = effectiveResetAt(window, provider.windows);
+        return resetAt ? Date.parse(resetAt) : Number.NaN;
+      };
       chosen = usable
-        .filter((window) => window.resetAt && Number.isFinite(Date.parse(window.resetAt)))
-        .sort((left, right) => Date.parse(left.resetAt!) - Date.parse(right.resetAt!))[0];
+        .filter((window) => Number.isFinite(resetTime(window)))
+        .sort((left, right) => resetTime(left) - resetTime(right))[0];
     } else if (mode === "least-remaining") {
       chosen = usable.sort(
         (left, right) => (left.remainingPercent ?? 100) - (right.remainingPercent ?? 100),
@@ -189,7 +198,7 @@ export const collapsedSummary = (
       chosen = usable.find((window) => collapsedItemMode("window", window.id) === mode);
     }
     chosen ??= usable[0];
-    if (chosen) return collapsedWindowRow(chosen, selection, now, historical);
+    if (chosen) return collapsedWindowRow(chosen, selection, now, historical, provider.windows);
   }
 
   const cap = selectedCap ?? (selectedBalance ? undefined : provider.caps[0]);
@@ -269,7 +278,7 @@ export const renderProvider = (
 
   const windows = provider.windows.length
     ? `<div class="quota-window-rows">${provider.windows
-        .map((window) => renderWindow(window, selection, now, historical, provider.connectionId))
+        .map((window) => renderWindow(window, selection, now, historical, provider.connectionId, provider.windows))
         .join("")}</div>`
     : "";
   const ageNotice = !historical && sampleAge &&

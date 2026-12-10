@@ -284,3 +284,15 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 **Alternatives rejected:** One backoff for every error (delays recovery after the user fixes the cause); no backoff for any error (hammers providers during an outage).
 
 **Consequences:** Recovery after a sign-in is bounded by the 30-second floor. `Retry-After` and the backoff for fetch failures still protect providers.
+
+## ADR-031: Share a longer window's reset with its shorter windows
+
+**Status:** Accepted (2026-12-10).
+
+**Context:** OpenAI clears all of an account's usage when the 7d window resets, so the 5h window refreshes with the weekly reset even though the usage endpoint still reports the 5h window's own reset hours later. The panel showed the 5h row resetting in 4h45m while the 7d row reset in 52m, promising a 5h window that the weekly reset would replace first. Providers reset usage from their longer windows down; no adapter should have to encode that separately.
+
+**Decision:** A window's shown reset is the earliest reset among it and every longer window of the same provider, because a reset that clears a longer window's usage clears the shorter windows built on it. The panel uses this effective reset for the countdown and for the expired/historical state; the remaining percentage and even-use estimate still follow the window's own schedule. The rule is provider-agnostic and applies to every provider.
+
+**Alternatives rejected:** Keep per-window resets (the display contradicts the provider's shared reset); clamp in adapters (overwrites sampled reset data and substitutes the shared reset for the window's own everywhere); special-case OpenAI (the reset relationship is a quota-window property, not a provider quirk).
+
+**Consequences:** A shorter window never shows a reset later than one that will clear it, and it turns historical with the window that resets it. Windows without a usable duration or reset time keep their own reset. Sampling, contracts and stored readings are unchanged.
