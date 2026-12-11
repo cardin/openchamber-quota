@@ -26,6 +26,8 @@ OpenChamber’s Extensions settings disclose the local service and the plugin’
 
 Refresh always covers all providers. Each provider's scheduler chooses a fetch, cached result, or shared in-flight result at its normal five-minute cadence. A manual refresh or credential change may bypass the poll and the failure backoff, but keeps a 30-second floor and honors `Retry-After`; only fetch failures back off (one to fifteen minutes), and `auth` never escalates. Discovery, fetch and publication stay within the budgets in [interfaces](INTERFACES.md); they do not promise fresh quota during a provider outage.
 
+Opening or reopening Quotas uses the shared snapshot and does not force a provider refresh. Only a manual action, a reset time, a credential change or the scheduled cycle requests one.
+
 Old development data need not be migrated and must not be wiped automatically. Supported settings and usage cache persist across normal restarts and reloads. OpenCode logins must remain untouched.
 
 

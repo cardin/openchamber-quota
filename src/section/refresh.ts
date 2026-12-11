@@ -103,8 +103,11 @@ export class SnapshotController {
     if (this.timer !== null) return;
     this.stopped = false;
     const settings = this.loadSettings();
-    void this.load();
-    void this.refresh();
+    const snapshot = await this.load();
+    if (this.stopped) return;
+    // Use the cached snapshot on reopen. Only prime an empty service so a
+    // freshly mounted panel can show data before the scheduled cycle runs.
+    if (!snapshot) void this.refresh();
     this.timer = setInterval(() => void this.load(), this.intervalMs);
     this.settingsTimer = setInterval(() => void this.loadSettings(), this.intervalMs);
     await settings;

@@ -277,7 +277,7 @@ const render = (): void => {
   void syncHeaderControls(panelDetails);
   const focused = document.activeElement;
   const warningId = focused?.matches(".quota-warning-trigger") ? focused.id : "";
-  root.innerHTML = `${approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="reload" title="reload">${refreshIcon}</button>`}
+  root.innerHTML = `${approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="Refresh" title="Refresh">${refreshIcon}</button>`}
   ${headerControl ? "" : renderPanelWarning(panelDetails)}
   ${showUsed ? '<div class="quota-meta">Quota used</div>' : ""}
   ${body}`;
