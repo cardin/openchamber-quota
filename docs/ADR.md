@@ -308,3 +308,15 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 **Alternatives rejected:** An always-visible header control (the clutter this change removes); moving the action permanently into the panel (wrong location); a guest-styled host header (the host does not expose it).
 
 **Consequences:** The panel stays quiet at rest and the action appears in its original header position. Leaving the panel toward the header keeps it visible briefly; hovering only the bare host header without crossing the panel cannot reveal it because the frame receives no host header events.
+
+## ADR-033: Do not refresh on every Quotas mount
+
+**Status:** Accepted (2026-12-11).
+
+**Context:** Collapsing and reopening Quotas remounts the section frame. Its startup posted `/refresh`, marked every provider refreshing and showed a spinner on each reopen. The service joined concurrent requests, and the plugin's 30-second floor served cached results, so no upstream flood occurred; but opens still created unnecessary manual cycles and could drive real fetches whenever the floor allowed.
+
+**Decision:** On start, load `/snapshot` and `/settings` and show the cached snapshot. Request a cycle only when no snapshot is available, so a cold service can still prime itself. Manual refresh, reset-time and credential triggers keep their existing behavior.
+
+**Alternatives rejected:** Keeping a refresh on every open (spinner noise and unnecessary manual cycles); never refreshing on mount (an empty service waits for its next scheduled cycle); a storage-based throttle (does not remove the request and adds client state).
+
+**Consequences:** Reopening the panel is read-only and quiet. The scheduled five-minute cycle keeps readings current, and a provider outage still shows cached data with its notice. The first open of an empty service still requests one cycle.

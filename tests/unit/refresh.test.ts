@@ -142,7 +142,7 @@ describe("snapshot controller", () => {
     controller.stop();
   });
 
-  test("start registers one set of intervals, and stop clears them before a restart", async () => {
+  test("start registers one set of intervals and uses the snapshot without a refresh", async () => {
     jest.useFakeTimers();
     let posts = 0;
     const controller = new SnapshotController(async ({ method, path }) => {
@@ -154,22 +154,45 @@ describe("snapshot controller", () => {
       return { status: 200, body: snapshot };
     }, () => {});
     try {
-      controller.start();
-      controller.start();
-      expect(jest.getTimerCount()).toBe(3);
-      expect(posts).toBe(1);
-      await Promise.resolve();
+      await controller.start();
+      await controller.start();
+      expect(jest.getTimerCount()).toBe(2);
+      expect(posts).toBe(0);
       controller.stop();
       expect(jest.getTimerCount()).toBe(0);
       jest.advanceTimersByTime(6 * 60_000);
-      expect(posts).toBe(1);
+      expect(posts).toBe(0);
 
-      controller.start();
-      expect(jest.getTimerCount()).toBe(3);
-      expect(posts).toBe(2);
+      await controller.start();
+      expect(jest.getTimerCount()).toBe(2);
+      expect(posts).toBe(0);
     } finally {
       controller.stop();
       jest.useRealTimers();
+    }
+  });
+
+  test("start requests one refresh only when no snapshot is available", async () => {
+    let posts = 0;
+    let release!: () => void;
+    const posted = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = new SnapshotController(async ({ method, path }) => {
+      if (method === "POST") {
+        posts++;
+        release();
+        return { status: 202, body: {} };
+      }
+      if (path === "/settings") return { status: 200, body: envelope };
+      return { status: 503, body: {} };
+    }, () => {});
+    try {
+      await controller.start();
+      await posted;
+      expect(posts).toBe(1);
+    } finally {
+      controller.stop();
     }
   });
 

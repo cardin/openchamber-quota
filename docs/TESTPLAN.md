@@ -31,6 +31,8 @@ Shared window resets (ADR-031) are covered by `tests/unit/normalize.test.ts` and
 
 Reconnect coverage checks that a scheduled wait keeps a recent cached reading quiet, preserves known provider failures, and still marks readings stale at ten minutes. The Playwright collapse test also checks that the Quotas header controls work after a project switch with the iframe still mounted.
 
+Mount coverage in `tests/unit/refresh.test.ts` checks that starting the panel loads the snapshot without posting a refresh, and that an unavailable snapshot still requests one refresh.
+
 ## Accessibility
 
 Playwright uses the real section/settings CSS with light and dark host tokens: contrast (4.5:1 text, 3:1 bars), the even-use marker, settings-only auth details, the provider-header hit area, shared display controls, row warnings on hover/focus, the 320px header `⚠` control, and the refresh action appearing in the header only on panel hover with its in-panel keyboard fallback. Other host themes and higher zoom levels remain unverified.
