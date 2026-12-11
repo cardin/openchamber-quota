@@ -40,4 +40,10 @@ describe("panel style contract", () => {
     expect(css).toMatch(/\.quota-provider-heading \{[^}]*position: relative;/);
     expect(css).toContain(".quota-warning-trigger:is(:hover, :focus) + .quota-warning-tooltip");
   });
+
+  test("the panel refresh fallback stays hidden until hover or keyboard focus", () => {
+    expect(css).toMatch(/quota-icon-button \{[^}]*opacity: 0;[^}]*pointer-events: none/);
+    expect(css).toMatch(/#root:not\(\.header-refresh\):hover \.quota-icon-button,[\s\S]*quota-icon-button:focus-visible \{[^}]*opacity: 1;[^}]*pointer-events: auto/);
+    expect(css).toMatch(/@media \(hover: none\) \{\s*#root:not\(\.header-refresh\) \.quota-icon-button \{ opacity: 1; pointer-events: auto; \}/);
+  });
 });

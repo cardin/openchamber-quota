@@ -65,8 +65,16 @@
     border: 0;
     background: transparent;
     color: var(--oc-muted, inherit);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .12s ease, background-color .12s ease, color .12s ease;
   }
-  .quota-icon-button:hover { background: var(--oc-hover, transparent); color: var(--oc-fg, inherit); }
+  #root:not(.header-refresh):hover .quota-icon-button,
+  .quota-icon-button:focus-visible { opacity: 1; pointer-events: auto; }
+  @media (hover: none) {
+    #root:not(.header-refresh) .quota-icon-button { opacity: 1; pointer-events: auto; }
+  }
+  .quota-icon-button:hover, .quota-icon-button:focus-visible { background: var(--oc-hover, transparent); color: var(--oc-fg, inherit); }
   .quota-provider { padding-top: 3px; min-width: 0; }
   .quota-provider + .quota-provider { margin-top: 8px; }
   .body-refresh .quota-provider { padding-right: 24px; }

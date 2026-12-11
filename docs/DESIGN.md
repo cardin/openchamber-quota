@@ -2,7 +2,7 @@
 
 ## Surface
 
-Quotas is a Work Status section; Quota settings is a Pages page. Both are server-rendered iframes using shared CSS tokens with no component framework ([ADR-016](ADR.md#adr-016-keep-the-settings-ui-framework-free)). The panel lists only attempted providers without authentication errors; settings holds the attempted-provider status table and never lists unconfigured providers ([ADR-017](ADR.md#adr-017-hide-unauthenticated-providers-and-report-problems-in-settings)). Error and warning presentation follows REQ 3 ([ADR-023](ADR.md#adr-023-use-icon-only-quotas-status-with-an-error-only-header-control)).
+Quotas is a Work Status section; Quota settings is a Pages page. Both are server-rendered iframes using shared CSS tokens with no component framework ([ADR-016](ADR.md#adr-016-keep-the-settings-ui-framework-free)). The panel lists only attempted providers without authentication errors; settings holds the attempted-provider status table and never lists unconfigured providers ([ADR-017](ADR.md#adr-017-hide-unauthenticated-providers-and-report-problems-in-settings)). Error and warning presentation follows REQ 3 ([ADR-023](ADR.md#adr-023-use-icon-only-quotas-status-with-an-error-only-header-control)). The manual refresh action is a header control revealed while the panel is hovered and kept briefly on the way to the header; keyboard focus reveals an in-panel fallback, and touch keeps it visible ([ADR-032](ADR.md#adr-032-reveal-the-header-refresh-action-while-the-panel-is-hovered)).
 
 ## Implemented baseline
 

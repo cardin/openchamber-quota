@@ -17,7 +17,7 @@ const snapshot = {
 const sectionCss = readFileSync(new URL("../../src/section/style.css", import.meta.url), "utf8");
 const hostPage = `<!doctype html>
   <meta charset="utf-8">
-  <div id="host-controls"></div>
+  <div id="host-controls" style="display:flex;min-height:24px;align-items:center"></div>
   <script>
     const tokens = Object.fromEntries(
       ("background elevated foreground muted subtle border hover selection focus primary mutedSurface " +
@@ -130,16 +130,21 @@ test("Refresh survives a project switch and provider collapse survives reopening
     await expect(first.tavily).toHaveAttribute("aria-expanded", "true");
     const warning = first.page.locator("#host-controls button", { hasText: "⚠" });
     await expect(warning).toBeVisible();
-    expect(await first.page.locator("#host-controls button").allTextContents()).toEqual(["⚠", "↻"]);
+    await expect(first.page.getByRole("button", { name: "↻" })).toHaveCount(0);
+    expect(await first.page.locator("#host-controls button").allTextContents()).toEqual(["⚠"]);
     await expect(first.quotas.locator(".quota-section-warning")).toHaveCount(0);
     await warning.click();
     await expect.poll(() => first.page.evaluate(() => (window as { lastToast?: string }).lastToast))
       .toContain("A provider needs attention");
 
     await first.page.evaluate(() => window.dispatchEvent(new CustomEvent("project-switch", { detail: "/second" })));
-    const refresh = first.page.getByRole("button", { name: "↻" });
-    await expect(refresh).toBeVisible();
     await expect(warning).toBeVisible();
+    const refresh = first.page.getByRole("button", { name: "↻" });
+    await expect(refresh).toHaveCount(0);
+    await first.tavily.hover();
+    await expect(refresh).toBeVisible();
+    expect(await first.page.locator("#host-controls button").allTextContents()).toEqual(["⚠", "↻"]);
+    await expect(first.quotas.locator('button[data-action="refresh"]')).toHaveCSS("opacity", "0");
     const refreshed = first.page.waitForResponse((response) =>
       response.url() === `${origin}/refresh` && response.request().method() === "POST");
     await refresh.click();

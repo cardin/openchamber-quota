@@ -32,7 +32,7 @@ Old development data need not be migrated and must not be wiped automatically. S
 ## REQ 3
 The plugin must display its quota UI in OpenChamber's Session Panel. Use icon indicators for error and warning states instead of inline error text. Error-level panel conditions appear in a header control when the host supports status controls; clicking shows their details in a toast. Warning-level conditions stay in provider rows/settings and never trigger that control. Row-level warnings show details on hover or keyboard focus. Authentication failures in Quotas point to Quota settings; named authentication errors stay in the settings status table.
 
-Manual refresh remains available in the open Quotas panel when switching projects, unless service approval is required.
+Manual refresh remains available in the open Quotas panel when switching projects, unless service approval is required. The refresh action appears in the header only while the panel is hovered, with a short grace period to reach it; keyboard focus reveals an in-panel fallback, and touch layouts keep the header action visible.
 
 ## REQ 4
 Users must be able to choose which supported providers to display and, for each provider with multiple quota windows, which windows to display. They must be able to reorder and collapse providers in Quotas. A collapsed row shows one configured reading, including Tavily's reported pay-as-you-go usage, or an applicable window comparison (least remaining or earliest reset). Quota settings saves that choice.
