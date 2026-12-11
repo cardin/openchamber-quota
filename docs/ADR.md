@@ -296,3 +296,15 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 **Alternatives rejected:** Keep per-window resets (the display contradicts the provider's shared reset); clamp in adapters (overwrites sampled reset data and substitutes the shared reset for the window's own everywhere); special-case OpenAI (the reset relationship is a quota-window property, not a provider quirk).
 
 **Consequences:** A shorter window never shows a reset later than one that will clear it, and it turns historical with the window that resets it. Windows without a usable duration or reset time keep their own reset. Sampling, contracts and stored readings are unchanged.
+
+## ADR-032: Reveal the header refresh action while the panel is hovered
+
+**Status:** Accepted (2026-12-11).
+
+**Context:** A refresh status control beside the Quotas header is always visible, and the host owns that header's styles. A guest frame cannot style or hover-gate a host-rendered control, and it cannot see pointer activity over the host header itself.
+
+**Decision:** Keep the manual refresh action as a host header control and publish it only while the pointer is over the panel. When the pointer leaves through the top, keep it for a short grace period so it can be clicked in the header. Keep it always published on touch layouts. Show an in-panel fallback on keyboard focus, and use the in-panel hover/focus control on hosts without status controls.
+
+**Alternatives rejected:** An always-visible header control (the clutter this change removes); moving the action permanently into the panel (wrong location); a guest-styled host header (the host does not expose it).
+
+**Consequences:** The panel stays quiet at rest and the action appears in its original header position. Leaving the panel toward the header keeps it visible briefly; hovering only the bare host header without crossing the panel cannot reveal it because the frame receives no host header events.

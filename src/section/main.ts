@@ -39,6 +39,10 @@ let headerControl = false;
 let statusControlSupport = false;
 let statusDirectory: string | null = null;
 let publishedControls: { key: string } | null = null;
+let refreshRevealed = false;
+let refreshAlwaysVisible = false;
+let hideRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let currentDetails: string[] = [];
 let warningToast = "";
 let lastHeight = 0;
 const pendingCollapse = new Map<string, boolean>();
@@ -147,7 +151,9 @@ const syncHeaderControls = async (details: string[]): Promise<void> => {
     ...(details.length
       ? [{ kind: "button" as const, id: "quota-error", label: "⚠" }]
       : []),
-    { kind: "button" as const, id: "refresh", label: "↻" },
+    ...(!approvalRequired && (refreshRevealed || refreshAlwaysVisible)
+      ? [{ kind: "button" as const, id: "refresh", label: "↻" }]
+      : []),
   ];
   const key = JSON.stringify(controls);
   if (key === publishedControls?.key) return;
@@ -169,6 +175,27 @@ const syncHeaderControls = async (details: string[]): Promise<void> => {
       render();
     }
   }
+};
+
+const revealRefresh = (): void => {
+  if (disposed || approvalRequired) return;
+  if (hideRefreshTimer !== null) clearTimeout(hideRefreshTimer);
+  hideRefreshTimer = null;
+  if (refreshRevealed) return;
+  refreshRevealed = true;
+  void syncHeaderControls(currentDetails);
+};
+
+const concealRefresh = (event: PointerEvent): void => {
+  if (disposed || refreshAlwaysVisible || !refreshRevealed) return;
+  if (hideRefreshTimer !== null) clearTimeout(hideRefreshTimer);
+  // Leaving through the top means the pointer is heading for the header action.
+  hideRefreshTimer = setTimeout(() => {
+    hideRefreshTimer = null;
+    if (disposed || !refreshRevealed || approvalRequired) return;
+    refreshRevealed = false;
+    void syncHeaderControls(currentDetails);
+  }, event.clientY <= 2 ? 3000 : 400);
 };
 
 const render = (): void => {
@@ -246,14 +273,16 @@ const render = (): void => {
   warningToast = panelDetails.length
     ? `Quota error: ${panelDetails.join(" ")}`.slice(0, 480)
     : "";
+  currentDetails = panelDetails;
   void syncHeaderControls(panelDetails);
   const focused = document.activeElement;
   const warningId = focused?.matches(".quota-warning-trigger") ? focused.id : "";
-  root.innerHTML = `${headerControl || approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="reload" title="reload">${refreshIcon}</button>`}
+  root.innerHTML = `${approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="reload" title="reload">${refreshIcon}</button>`}
   ${headerControl ? "" : renderPanelWarning(panelDetails)}
   ${showUsed ? '<div class="quota-meta">Quota used</div>' : ""}
   ${body}`;
   root.classList.toggle("body-refresh", !headerControl && !approvalRequired);
+  root.classList.toggle("header-refresh", headerControl);
   if (warningId) document.getElementById(warningId)?.focus({ preventScroll: true });
   scheduleHeightReport();
 };
@@ -266,6 +295,11 @@ if (typeof ResizeObserver === "function") {
 for (const event of ["pointerover", "pointerout", "focusin", "focusout"]) {
   root.addEventListener(event, scheduleHeightReport);
 }
+
+document.addEventListener("pointerover", revealRefresh, { passive: true });
+document.documentElement.addEventListener("pointerleave", (event) => {
+  if (event instanceof PointerEvent) concealRefresh(event);
+}, { passive: true });
 
 host.onStatusControl((event) => {
   if (event.id === "quota-error") {
@@ -300,10 +334,15 @@ window.addEventListener("pagehide", (event) => {
   controller?.stop();
   if (resetTimer !== null) clearTimeout(resetTimer);
   resetTimer = null;
+  if (hideRefreshTimer !== null) clearTimeout(hideRefreshTimer);
+  hideRefreshTimer = null;
 });
 
 host.onReady((context) => {
   applyHostReady(context, document.documentElement);
+  refreshAlwaysVisible = typeof window.matchMedia === "function" &&
+    window.matchMedia("(hover: none)").matches;
+  refreshRevealed = refreshAlwaysVisible || refreshRevealed;
   if (!started || context.directory !== statusDirectory) {
     // OpenChamber retires the header controls on a directory change, even
     // when it keeps this iframe mounted.
