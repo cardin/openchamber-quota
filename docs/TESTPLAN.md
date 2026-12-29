@@ -2,15 +2,15 @@
 
 ## Automated layers
 
-- **Unit** (`tests/unit/`): normalization (including shared window resets) and reset formatting, historical and unconfigured rendering, caps/balances, preferences and first-success reconciliation, plugin scheduling, refresh cleanup, plugin HTTP/credentials/errors/loop/lock takeover, bridge service/descriptor, snapshot merge, secrets, accessibility helpers, provider adapters, settings markup and release version selection.
-- **Contract** (`tests/contract/`): service auth, bridge auth isolation and complete-result validation, settings concurrency/persistence, all-provider refresh, and snapshot/provider/plugin coverage.
+- **Unit** (`tests/unit/`): normalization (including shared window resets) and reset formatting, historical and unconfigured rendering, caps/balances, preferences and first-success reconciliation, folded status summary selection and truncation, service event delivery, plugin scheduling, refresh cleanup, plugin HTTP/credentials/errors/loop/lock takeover, bridge service/descriptor, snapshot merge, secrets, accessibility helpers, provider adapters, settings markup and release version selection.
+- **Contract** (`tests/contract/`): service auth, bridge auth isolation and complete-result validation, settings concurrency/persistence, all-provider refresh, snapshot/settings event emission, and snapshot/provider/plugin coverage.
 - **Integration** (`tests/integration/`): six-source rendering, shared pre-data choices, selection persistence, historical, caps/balances and outage recovery with fixtures.
 - **Accessibility** (`tests/a11y/*.pw.ts`): Playwright contrast, tab order, shared controls, collapse persistence, two-client settings sync and transient settings recovery. Run `bun run test:a11y`; Chrome is the default (`PW_CHANNEL` overrides).
 - **Release/build**: `tests/unit/release-version.test.ts` and `scripts/release/check-version.ts` cover conventional bumps, matching manifests and bundle verification; CI tags the merged commit. Checks: `bun run typecheck`, `bun test`, `bun run build`, `openchamber-guest-check .`.
 
-## Last verified (2026-12-04)
+## Last verified (2026-12-29)
 
-Typecheck, 238 Bun tests, 11 Playwright checks, four bundles and the guest package check passed. Live checks covered the OpenChamber 2.8.0 host round-trip and mount, managed plugin delivery, a complete six-provider cycle, OpenAI, Zen, Tavily, Zen refresh after restart, and remote OpenCode over WSL SSH. Exa team credits and the live two-client session were skipped by the owner; Windows uses the inherited per-user profile ACL.
+Typecheck, 256 Bun tests, 12 Playwright checks, four bundles and the guest package check passed. Earlier live checks covered the OpenChamber 2.8.0 host round-trip and mount, managed plugin delivery, a complete six-provider cycle, OpenAI, Zen, Tavily, Zen refresh after restart, and remote OpenCode over WSL SSH. The 2.12.1 host status summary, plugin option editing and service events were verified by fixtures and SDK contract tests only; live host checks remain open. Exa team credits and the live two-client session were skipped by the owner; Windows uses the inherited per-user profile ACL.
 
 ## Requirement coverage
 
@@ -18,7 +18,7 @@ Typecheck, 238 Bun tests, 11 Playwright checks, four bundles and the guest packa
 | --- | --- | --- |
 | REQ 1 | `tests/unit/display.test.ts`, `normalize.test.ts`, `style.test.ts`, `caps-balances.test.ts`; `tests/integration/us3.test.ts`; `tests/a11y/accessibility.pw.ts` | Pass with fixtures; live outage/historical waived. Host themes/zoom unverified. |
 | REQ 2 | `tests/contract/coverage.test.ts`, `plugin-bridge.test.ts`; `tests/unit/plugin-*.test.ts`, `bridge-service.test.ts`, `providers.test.ts`, `secrets.test.ts`; `tests/integration/us1.test.ts`; `tests/a11y/settings-sync.pw.ts` | Pass with fixtures; live load, six-provider cycle, OpenAI, Zen, Tavily, Zen restart and remote topology passed. Exa credits and live two-client skipped. |
-| REQ 3 | Manifest check, isolated host mount/collapse, `tests/a11y/accessibility.pw.ts`, `tests/a11y/collapse-persistence.pw.ts` | Pass with fixtures; header controls remain glyph-labelled under the host API. |
+| REQ 3 | Manifest check, isolated host mount/collapse, `tests/unit/summary.test.ts`, `tests/a11y/accessibility.pw.ts`, `tests/a11y/collapse-persistence.pw.ts` | Pass with fixtures; live folded summary unverified; header controls remain glyph-labelled under the host API. |
 | REQ 4 | `tests/unit/preferences.test.ts`, `settings-view.test.ts`, `display.test.ts`; `tests/integration/us2.test.ts`; `tests/contract/settings.test.ts`; `tests/a11y/collapse-persistence.pw.ts`, `settings-sync.pw.ts` | Pass with fixtures; live two-client skipped. |
 
 The Go adapter regression test verifies that a missing Console 5h reset is recovered from the Go usage API without changing valid weekly or monthly meters; live verification on 2026-11-25 confirmed the fallback.
@@ -39,4 +39,4 @@ Accessibility checks also confirm the section iframe body is transparent so the 
 
 ## Known gaps
 
-No outstanding live acceptance checks. The owner waived package approval/recovery, outage/historical, Exa team-credit and live two-client checks; coordinator upgrade is not required.
+Live host verification of the 2.12.1 additions (folded status summary, Settings → Extensions plugin option edit/hot reload, keep-running service and service event reloads) is pending. The owner waived package approval/recovery, outage/historical, Exa team-credit and live two-client checks; coordinator upgrade is not required.

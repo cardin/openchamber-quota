@@ -7,6 +7,7 @@ import { BridgeDescriptorWriter } from "./bridge-descriptor.ts";
 import { SettingsService } from "./settings.ts";
 import { SnapshotService } from "./snapshot.ts";
 import { handleRequest } from "./routes.ts";
+import { createServiceEventEmitter } from "./events.ts";
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
@@ -30,6 +31,7 @@ const snapshot = new SnapshotService({
 });
 await snapshot.loadCache();
 const descriptor = new BridgeDescriptorWriter(serverId, port);
+const emitEvent = createServiceEventEmitter(process.env);
 
 const server = http.createServer((request, response) => {
   const chunks: Buffer[] = [];
@@ -53,6 +55,7 @@ const server = http.createServer((request, response) => {
           settings,
           token,
           bridgeToken: descriptor.descriptor().token,
+          onEvent: emitEvent,
         },
         {
           method: request.method ?? "GET",

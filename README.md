@@ -11,11 +11,11 @@ See what you have left, when it resets, and whether you’re on pace—without l
 
 ## Get started
 
-Requires **OpenChamber 2.8.0 or later** on web or desktop. Not available in VS Code.
+Requires **OpenChamber 2.12.1 or later** on web or desktop. Not available in VS Code.
 OpenCode and the OpenChamber server must run on the same machine to refresh OpenCode-backed quotas.
 
 1. Go to **Settings → Extensions → Add extension** and enter `https://github.com/cardin/openchamber-quota`, select this folder, or upload a release ZIP.
-2. Approve the local service and OpenCode plugin.
+2. Approve the local service (kept running in the background) and OpenCode plugin.
 3. Connect your providers in OpenCode CLI
 4. Reopen OpenChamber and look for **Quotas** in **Work Status**. If it’s hidden, use **Choose sections**.
 
@@ -50,9 +50,9 @@ If Quotas keeps reporting that the OpenCode plugin is unavailable, check that th
 
 ## Make it yours
 
-Open **Pages → Quota settings** to show, hide, or reorder providers, pick what each collapsed row shows, and switch between **Remaining** and **Used**. Quotas remembers which providers you collapsed when you reopen OpenChamber. Display settings are shared across windows on the same server. Quotas refresh every five minutes; check **Provider status** in settings if authentication fails.
+Open **Pages → Quota settings** to show, hide, or reorder providers, pick what each collapsed row shows, and switch between **Remaining** and **Used**. Quotas remembers which providers you collapsed when you reopen OpenChamber. Display settings are shared across windows on the same server. Quotas refreshes every five minutes in the background, even while its panel is closed; check **Provider status** in settings if authentication fails. When Quotas is folded, its Work Status header shows the most constrained provider window or cap.
 
-If several OpenChamber servers run on one machine, set the plugin's `bridgeServerId` option where the OpenCode plugin entry supports options; otherwise the plugin binds only while exactly one bridge is live. Display settings and the last readings persist across restarts. Existing extension data is not wiped automatically, and OpenCode sign-ins are never changed.
+If several OpenChamber servers run on one machine, set **Bridge server ID** under **Settings → Extensions → Quota display** (or the plugin's `bridgeServerId` option in a directly managed `opencode.jsonc`); otherwise the plugin binds only while exactly one bridge is live. Display settings and the last readings persist across restarts. Existing extension data is not wiped automatically, and OpenCode sign-ins are never changed.
 
 <img src="docs/assets/quota-settings.png" width="690" alt="Quota settings with the provider status table, display controls, and the Tavily pay-as-you-go summary selected">
 

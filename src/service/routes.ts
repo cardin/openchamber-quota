@@ -1,6 +1,8 @@
 import type { SnapshotService } from "./snapshot.ts";
 import type { SettingsService } from "./settings.ts";
 import { validateSnapshot } from "./snapshot-schema.ts";
+import { QUOTA_EVENTS } from "../core/events.ts";
+import type { QuotaEventTopic } from "../core/events.ts";
 
 export type RouteRequest = {
   method: string;
@@ -21,6 +23,8 @@ export type RouteDeps = {
   token: string;
   /** Separate bridge-only bearer from the protected descriptor. */
   bridgeToken?: string;
+  /** Push a state change to open extension frames, when the host supports it. */
+  onEvent?: (topic: QuotaEventTopic) => void;
 };
 
 const json = (status: number, body: unknown): RouteResponse => ({ status, body });
@@ -89,6 +93,7 @@ export const handleRequest = async (
       return error(400, "bad_request", "Refresh accepts no options.");
     }
     const accepted = await deps.snapshot.refreshAll();
+    deps.onEvent?.(QUOTA_EVENTS.snapshot);
     return json(202, { accepted: true, ...accepted });
   }
   if (method === "GET" && url.pathname === "/settings") {
@@ -102,6 +107,7 @@ export const handleRequest = async (
     if (result.status === 409) {
       return json(409, { error: { code: "conflict", message: "Settings changed." }, ...result.envelope });
     }
+    deps.onEvent?.(QUOTA_EVENTS.settings);
     return json(200, result.envelope);
   }
   if (method === "GET" && url.pathname === "/bridge/state") {
@@ -110,8 +116,11 @@ export const handleRequest = async (
   if (method === "POST" && url.pathname === "/bridge/snapshot") {
     const body = readBody(request.body);
     if (body === null) return error(400, "bad_request", "Body must be JSON.");
+    const revisionBefore = deps.settings.get().revision;
     const result = await deps.snapshot.acceptBridgeInput(body);
     if (!result.ok) return error(result.status, result.status === 409 ? "conflict" : "bad_request", result.message);
+    deps.onEvent?.(QUOTA_EVENTS.snapshot);
+    if (deps.settings.get().revision !== revisionBefore) deps.onEvent?.(QUOTA_EVENTS.settings);
     return json(200, { accepted: true, requestId: result.requestId });
   }
   return error(404, "not_found", "Unknown route.");
