@@ -27,6 +27,11 @@ describe("panel style contract", () => {
     expect(css).toMatch(/quota-provider-summary \{[^}]*margin-left: auto/);
   });
 
+  test("the section frame stays transparent so the host panel surface shows through", () => {
+    expect(css).toMatch(/body \{[^}]*background: transparent;/);
+    expect(css).not.toMatch(/body \{[^}]*background:\s*var\(--oc-bg/);
+  });
+
   test("refreshing uses an inline animated glyph", () => {
     expect(css).toMatch(/quota-provider-refresh \{[^}]*display: inline-flex/);
     expect(css).toMatch(/quota-spinner \{[^}]*animation: quota-spin/);
