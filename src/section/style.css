@@ -6,7 +6,7 @@
   body {
     margin: 0;
     padding: 2px 0 10px 21px;
-    background: var(--oc-bg, Canvas);
+    background: transparent;
     color: var(--oc-fg, CanvasText);
     font-size: 12px;
     line-height: 1.4;

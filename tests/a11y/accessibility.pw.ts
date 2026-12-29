@@ -363,6 +363,13 @@ test("shared display controls and transient/stale statuses are accessible", asyn
   );
 });
 
+test("section frame stays transparent over the host panel surface", async ({ page }) => {
+  await page.setContent(`<!doctype html><html style="background:rgb(35,35,52)"><head><meta charset="utf-8">
+    <style>${sectionCss}</style></head><body><div id="root"></div></body></html>`);
+  expect(await page.locator("body").evaluate((body) => getComputedStyle(body).backgroundColor))
+    .toBe("rgba(0, 0, 0, 0)");
+});
+
 test("representative bars render warning, danger, and a benchmark", async ({ page }) => {
   await page.setContent(pageFor("light", true));
   await expect(page.locator(".quota-bar.state-warning")).toHaveCount(1);

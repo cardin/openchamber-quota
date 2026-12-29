@@ -35,7 +35,7 @@ Mount coverage in `tests/unit/refresh.test.ts` checks that starting the panel lo
 
 ## Accessibility
 
-Playwright uses the real section/settings CSS with light and dark host tokens: contrast (4.5:1 text, 3:1 bars), the even-use marker, settings-only auth details, the provider-header hit area, shared display controls, row warnings on hover/focus, the 320px header `⚠` control, and the refresh action appearing in the header only on panel hover with its in-panel keyboard fallback. Other host themes and higher zoom levels remain unverified.
+Accessibility checks also confirm the section iframe body is transparent so the host card surface shows through (ADR-034, `tests/unit/style.test.ts`). Playwright uses the real section/settings CSS with light and dark host tokens: contrast (4.5:1 text, 3:1 bars), the even-use marker, settings-only auth details, the provider-header hit area, shared display controls, row warnings on hover/focus, the 320px header `⚠` control, and the refresh action appearing in the header only on panel hover with its in-panel keyboard fallback. Other host themes and higher zoom levels remain unverified.
 
 ## Known gaps
 

@@ -320,3 +320,15 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 **Alternatives rejected:** Keeping a refresh on every open (spinner noise and unnecessary manual cycles); never refreshing on mount (an empty service waits for its next scheduled cycle); a storage-based throttle (does not remove the request and adds client state).
 
 **Consequences:** Reopening the panel is read-only and quiet. The scheduled five-minute cycle keeps readings current, and a provider outage still shows cached data with its notice. The first open of an empty service still requests one cycle.
+
+## ADR-034: Let the host supply the panel surface
+
+**Status:** Accepted (2026-12-29).
+
+**Context:** Newer OpenChamber hosts render Work Status sections in a tinted tile whose iframe is transparent. The section CSS painted an opaque `--oc-bg` body background, so the frame showed as a darker rectangle inside the tile.
+
+**Decision:** Keep the Quotas and Quota settings iframe bodies transparent and let the host supply the surface colour. Do not paint a background token inside the frame.
+
+**Alternatives rejected:** Matching the tile tint with a CSS `color-mix` of theme tokens (couples the extension to host chrome that can change); asking the host for a new tile token (unnecessary when transparency already composites correctly).
+
+**Consequences:** The section blends into the host Work Status card and page surfaces in current and older hosts; the host owns surface colour changes. The section benchmark marker continues to use `--oc-bg` for its cut-out line.
