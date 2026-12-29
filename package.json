@@ -1,13 +1,13 @@
 {
   "name": "openchamber-quota-display",
-  "version": "0.3.11",
+  "version": "0.4.0",
   "license": "MIT",
   "private": true,
   "type": "module",
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.7.3"
+      "openchamber": ">=2.12.1"
     },
     "id": "quota-display",
     "name": "Quota display",
@@ -25,9 +25,21 @@
       },
       "service": {
         "entry": "src/service/main.js",
-        "runtime": "host"
+        "runtime": "host",
+        "keepRunning": true
       },
-      "opencodePlugin": "src/opencode-plugin"
+      "opencodePlugin": {
+        "entry": "src/opencode-plugin",
+        "options": [
+          {
+            "id": "bridgeServerId",
+            "label": "Bridge server ID",
+            "type": "string",
+            "description": "OpenChamber server to bind when several servers run on this machine. Leave empty to bind when only one server is live.",
+            "placeholder": "64-character server ID"
+          }
+        ]
+      }
     }
   },
   "scripts": {
@@ -41,7 +53,7 @@
     "test:a11y": "playwright test"
   },
   "dependencies": {
-    "@openchamber/sdk": "2.7.3"
+    "@openchamber/sdk": "2.12.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -27,16 +27,23 @@ describe("provider coverage", () => {
   test("the manifest keeps the surface contributions and adds the OpenCode plugin", async () => {
     const manifest = JSON.parse(await readFile(new URL("package.json", root), "utf8")) as {
       openchamber: {
+        engines?: { openchamber?: string };
         contributes: Record<string, unknown> & {
-          service?: { provides?: string[] };
+          service?: { provides?: string[]; keepRunning?: boolean; entry?: string };
+          opencodePlugin?: { entry?: string; options?: Array<Record<string, unknown>> };
         };
       };
     };
     const contributes = manifest.openchamber.contributes;
+    expect(manifest.openchamber.engines?.openchamber).toBe(">=2.12.1");
     expect(contributes.statusSection).toBeDefined();
     expect(contributes.page).toBeDefined();
-    expect(contributes.service).toBeDefined();
-    expect(contributes.opencodePlugin).toBe("src/opencode-plugin");
+    expect(contributes.service?.entry).toBe("src/service/main.js");
+    expect(contributes.service?.keepRunning).toBe(true);
+    expect(contributes.opencodePlugin?.entry).toBe("src/opencode-plugin");
+    expect(contributes.opencodePlugin?.options).toEqual([
+      expect.objectContaining({ id: "bridgeServerId", type: "string", label: "Bridge server ID" }),
+    ]);
     expect(contributes.quota).toBeUndefined();
     expect(contributes.service?.provides).toBeUndefined();
   });

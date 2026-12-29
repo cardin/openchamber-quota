@@ -2,6 +2,7 @@ import { connectHost } from "@openchamber/sdk";
 import { applyHostReady } from "@openchamber/sdk/ui";
 import type { DisplaySelection, SettingsChanges, SettingsEnvelope, Snapshot } from "../core/types.ts";
 import { DEFAULT_SELECTION } from "../core/types.ts";
+import { isQuotaEventTopic, QUOTA_EVENTS } from "../core/events.ts";
 import {
   changesFor,
   isProviderDisplayable,
@@ -173,6 +174,12 @@ root.addEventListener("change", (event) => {
     const mode = target.value === "absolute" ? "absolute" : "relative";
     void editDisplay((base) => setResetTime(base, mode));
   }
+});
+
+host.onServiceEvent((event) => {
+  if (!started || !isQuotaEventTopic(event.topic)) return;
+  const load = event.topic === QUOTA_EVENTS.snapshot ? loadSnapshot() : loadSettings();
+  void load.then(render).catch(showServiceError);
 });
 
 host.onReady((context) => {

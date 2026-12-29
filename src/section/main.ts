@@ -4,6 +4,7 @@ import type { DisplaySelection, SettingsEnvelope, Snapshot } from "../core/types
 import { visibleBalances } from "../core/normalize.ts";
 import { DEFAULT_SELECTION } from "../core/types.ts";
 import { isBridgeConnectionId } from "../core/bridge.ts";
+import { isQuotaEventTopic, QUOTA_EVENTS } from "../core/events.ts";
 import { bridgeNeverReadMessage } from "../core/snapshot-merge.ts";
 import {
   hasAuthenticationAttempt,
@@ -17,6 +18,7 @@ import {
 } from "./preferences.ts";
 import { serviceCall } from "./host.ts";
 import { SnapshotController } from "./refresh.ts";
+import { buildStatusSummary } from "./summary.ts";
 import { renderEmpty, renderPanelWarning } from "./view/empty.ts";
 import { renderProvider } from "./view/window.ts";
 
@@ -37,6 +39,9 @@ let controller: SnapshotController | null = null;
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
 let headerControl = false;
 let statusControlSupport = false;
+let statusSummarySupport = false;
+let statusScope: number | undefined;
+let publishedSummary: { summary: string | null; scope: number } | null = null;
 let statusDirectory: string | null = null;
 let publishedControls: { key: string } | null = null;
 let refreshRevealed = false;
@@ -198,6 +203,19 @@ const concealRefresh = (event: PointerEvent): void => {
   }, event.clientY <= 2 ? 3000 : 400);
 };
 
+const syncStatusSummary = (summary: string | null): void => {
+  if (!statusSummarySupport || statusScope === undefined) return;
+  const scope = statusScope;
+  if (publishedSummary?.summary === summary && publishedSummary.scope === scope) return;
+  const publication = { summary, scope };
+  publishedSummary = publication;
+  void host.setStatusSummary(summary).catch(() => {
+    if (disposed || publishedSummary !== publication) return;
+    // A stale scope or transient refusal can retry on the next render.
+    publishedSummary = null;
+  });
+};
+
 const render = (): void => {
   if (disposed) return;
   const now = Date.now();
@@ -275,6 +293,7 @@ const render = (): void => {
     : "";
   currentDetails = panelDetails;
   void syncHeaderControls(panelDetails);
+  syncStatusSummary(buildStatusSummary(snapshot, selection, now, approvalRequired));
   const focused = document.activeElement;
   const warningId = focused?.matches(".quota-warning-trigger") ? focused.id : "";
   root.innerHTML = `${approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="Refresh" title="Refresh">${refreshIcon}</button>`}
@@ -307,6 +326,12 @@ host.onStatusControl((event) => {
     return;
   }
   if (event.id === "refresh" && !approvalRequired) void controller?.refresh().then(render);
+});
+
+host.onServiceEvent((event) => {
+  if (disposed || !started || !controller || !isQuotaEventTopic(event.topic)) return;
+  if (event.topic === QUOTA_EVENTS.snapshot) void controller.load();
+  else void controller.loadSettings();
 });
 
 root.addEventListener("click", (event) => {
@@ -343,6 +368,16 @@ host.onReady((context) => {
   refreshAlwaysVisible = typeof window.matchMedia === "function" &&
     window.matchMedia("(hover: none)").matches;
   refreshRevealed = refreshAlwaysVisible || refreshRevealed;
+  const scope = typeof context.statusScope === "number" ? context.statusScope : undefined;
+  const scopeChanged = scope !== statusScope;
+  if (scopeChanged) {
+    statusScope = scope;
+    // The host keys summaries by scope and clears them when the scope changes.
+    publishedSummary = null;
+  }
+  const summarySupport = context.features?.statusSummary === true;
+  const summarySupportChanged = summarySupport !== statusSummarySupport;
+  statusSummarySupport = summarySupport;
   if (!started || context.directory !== statusDirectory) {
     // OpenChamber retires the header controls on a directory change, even
     // when it keeps this iframe mounted.
@@ -351,6 +386,8 @@ host.onReady((context) => {
     publishedControls = null;
     headerControl = false;
     if (started) render();
+  } else if (scopeChanged || summarySupportChanged) {
+    render();
   }
   if (started) return;
   started = true;

@@ -10,6 +10,7 @@ import { SnapshotService } from "../../src/service/snapshot.ts";
 import { handleRequest } from "../../src/service/routes.ts";
 import type { RouteDeps } from "../../src/service/routes.ts";
 import { fixtureSnapshot, NOW } from "../fixtures/provider.ts";
+import { bridgeProviders } from "../fixtures/bridge.ts";
 
 const schema = (name: string) =>
   addFormats(new Ajv2020({ allErrors: true, strictTypes: false }), ["date-time"]).compile(
@@ -26,11 +27,17 @@ const contractFixture = () => {
   return fixture;
 };
 
-const deps = async (): Promise<{ deps: RouteDeps; dir: string; refreshed: string[] }> => {
+const deps = async (): Promise<{
+  deps: RouteDeps;
+  dir: string;
+  refreshed: string[];
+  events: string[];
+}> => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "quota-routes-"));
   const settings = new SettingsService(dir);
   await settings.load();
   const refreshed: string[] = [];
+  const events: string[] = [];
   const snapshot = {
     getSnapshot: contractFixture,
     refreshAll: async () => {
@@ -59,10 +66,12 @@ const deps = async (): Promise<{ deps: RouteDeps; dir: string; refreshed: string
   return {
     dir,
     refreshed,
+    events,
     deps: {
       snapshot,
       settings,
       token: "token",
+      onEvent: (topic) => events.push(topic),
     },
   };
 };
@@ -112,6 +121,51 @@ describe("service contracts", () => {
     const invalid = contractFixture();
     invalid.providers[1].error = undefined;
     expect(validate(invalid)).toBe(false);
+  });
+
+  test("pushes snapshot and settings changes to open frames", async () => {
+    const { deps: routeDeps, events, dir } = await deps();
+    try {
+      await handleRequest(routeDeps, request("POST", "/refresh", JSON.stringify({})));
+      expect(events).toEqual(["snapshot"]);
+
+      const patched = await handleRequest(
+        routeDeps,
+        request("PATCH", "/settings", JSON.stringify({
+          expectedRevision: routeDeps.settings.get().revision,
+          changes: { resetTime: "absolute" },
+        })),
+      );
+      expect(patched.status).toBe(200);
+      expect(events).toEqual(["snapshot", "settings"]);
+
+      // A conflict changes nothing and emits nothing.
+      const conflict = await handleRequest(
+        routeDeps,
+        request("PATCH", "/settings", JSON.stringify({
+          expectedRevision: 0,
+          changes: { resetTime: "relative" },
+        })),
+      );
+      expect(conflict.status).toBe(409);
+      expect(events).toEqual(["snapshot", "settings"]);
+
+      // A bridge reading emits its snapshot; reconcile's first-success
+      // settings change also emits settings.
+      routeDeps.bridgeToken = "bridge-token";
+      routeDeps.snapshot.acceptBridgeInput = async () => {
+        await routeDeps.settings.reconcile(bridgeProviders());
+        return { ok: true as const, requestId: null };
+      };
+      const accepted = await handleRequest(
+        routeDeps,
+        request("POST", "/bridge/snapshot", JSON.stringify({}), "bridge-token"),
+      );
+      expect(accepted.status).toBe(200);
+      expect(events).toEqual(["snapshot", "settings", "snapshot", "settings"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("rejects a wrong service token", async () => {
