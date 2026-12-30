@@ -68,6 +68,74 @@ describe("plugin HTTP transport", () => {
     });
   });
 
+  test("parses Azure Cost Management and Consumption throttle headers on 429", async () => {
+    const before = Date.now();
+    fakeFetch(async () => new Response("slow", {
+      status: 429,
+      headers: { "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "7200" },
+    }));
+    const cost = await requestJson("https://management.azure.com/cost").catch((cause) => cause);
+    expect(cost).toBeInstanceOf(HttpError);
+    expect(cost).toMatchObject({ code: "rate_limited", status: 429, message: "Rate limited." });
+    const retry = Date.parse(cost.retryAt);
+    expect(retry).toBeGreaterThanOrEqual(before + 7_200_000);
+    expect(retry).toBeLessThanOrEqual(Date.now() + 7_200_000);
+    expect(JSON.stringify(cost)).not.toContain("costmanagement");
+    expect(JSON.stringify(cost)).not.toContain("7200");
+
+    const httpDate = "Thu, 31 Dec 2026 12:34:56 GMT";
+    fakeFetch(async () => new Response("slow", {
+      status: 429,
+      headers: { "x-ms-ratelimit-microsoft.consumption-retry-after": httpDate },
+    }));
+    const consumption = await requestJson("https://management.azure.com/consumption")
+      .catch((cause) => cause);
+    expect(consumption).toMatchObject({
+      code: "rate_limited",
+      status: 429,
+      retryAt: "2026-12-31T12:34:56.000Z",
+      message: "Rate limited.",
+    });
+
+    fakeFetch(async () => new Response("slow", {
+      status: 429,
+      headers: { "retry-after": "999999999999999999999999999" },
+    }));
+    await expect(requestJson("https://management.azure.com/cost")).rejects.toMatchObject({
+      code: "rate_limited",
+      status: 429,
+      retryAt: undefined,
+      message: "Rate limited.",
+    });
+  });
+
+  test("honors the latest standard or Azure throttle header and retryable 503 headers", async () => {
+    fakeFetch(async () => new Response("slow", {
+      status: 429,
+      headers: {
+        "retry-after": "60",
+        "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "30",
+        "x-ms-ratelimit-microsoft.consumption-retry-after": "120",
+      },
+    }));
+    const before = Date.now();
+    const latest = await requestJson("https://example.com/quota").catch((cause) => cause);
+    const retry = Date.parse(latest.retryAt);
+    expect(retry).toBeGreaterThanOrEqual(before + 120_000);
+    expect(retry).toBeLessThanOrEqual(Date.now() + 120_000);
+
+    fakeFetch(async () => new Response("unavailable", {
+      status: 503,
+      headers: { "x-ms-ratelimit-microsoft.consumption-retry-after": "45" },
+    }));
+    const unavailableBefore = Date.now();
+    const limited = await requestJson("https://example.com/quota").catch((cause) => cause);
+    expect(limited).toMatchObject({ code: "rate_limited", status: 503 });
+    const retryAt = Date.parse(limited.retryAt);
+    expect(retryAt).toBeGreaterThanOrEqual(unavailableBefore + 45_000);
+    expect(retryAt).toBeLessThanOrEqual(Date.now() + 45_000);
+  });
+
   test("rejects an oversized body and invalid JSON", async () => {
     fakeFetch(async () => new Response("x".repeat(100)));
     await expect(

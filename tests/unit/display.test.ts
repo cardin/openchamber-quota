@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { AZURE_COST_STALE_AFTER_MS } from "../../src/core/bridge.ts";
+import { formatReset, formatResetShort } from "../../src/core/normalize.ts";
+import { isStaleSample, staleMessageFor } from "../../src/core/snapshot-merge.ts";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 import { barState } from "../../src/section/view/status.ts";
 import { renderBalance, renderCap, renderProvider, renderWindow } from "../../src/section/view/window.ts";
-import { fixtureSnapshot, NOW } from "../fixtures/provider.ts";
+import { fixtureSnapshot, NOW, RESET } from "../fixtures/provider.ts";
 import { bridgeProviderFixture } from "../fixtures/bridge.ts";
 
 const usedSelection = { ...DEFAULT_SELECTION, quotaDisplay: "used" as const };
@@ -405,6 +408,44 @@ describe("display", () => {
     expect(html).not.toContain("Refreshing…");
     expect(html).not.toContain("quota-row-loading");
     expect(html).not.toContain("Loading quota…");
+  });
+
+  test("Azure cost old within its cadence stays live; stale threshold renders historical", () => {
+    const azure = {
+      ...bridgeProviderFixture(6),
+      fetchedAt: new Date(NOW).toISOString(),
+    };
+    expect(isStaleSample(azure, NOW + 20 * 60_000)).toBe(false);
+    expect(isStaleSample(azure, NOW + 2 * 60 * 60_000)).toBe(false);
+    for (const elapsed of [20 * 60_000, 2 * 60 * 60_000]) {
+      const at = NOW + elapsed;
+      for (const resetTime of ["relative", "absolute"] as const) {
+        const selection = { ...DEFAULT_SELECTION, resetTime };
+        const html = renderProvider(azure, selection, at);
+        const expectedShort = formatResetShort(RESET, resetTime, at);
+        const expectedFull = formatReset(RESET, resetTime, at);
+        const resetDescription = resetTime === "absolute"
+          ? `Budget resets on ${expectedFull}`
+          : `Budget resets ${expectedFull}`;
+        expect(html).not.toContain("quota-historical");
+        expect(html).not.toContain("quota-warning-trigger");
+        expect(html).toContain('class="quota-benchmark"');
+        expect(html).toContain(`<span class="quota-reset" title="${resetDescription}">${expectedShort}</span>`);
+        expect(html).toContain(`aria-label="Monthly 50% remaining, $400 remaining of $800 monthly budget, ${resetDescription}"`);
+      }
+    }
+
+    const staleAt = NOW + AZURE_COST_STALE_AFTER_MS;
+    expect(isStaleSample(azure, staleAt)).toBe(true);
+    const stale = {
+      ...azure,
+      error: { code: "provider_error" as const, message: staleMessageFor(azure) },
+    };
+    const html = renderProvider(stale, DEFAULT_SELECTION, staleAt);
+    expect(html).toContain("quota-historical");
+    expect(html).toContain('data-historical="true"');
+    expect(html).not.toContain('class="quota-benchmark"');
+    expect(html).toContain("five hours old");
   });
 
   test("provider notes use header info disclosure without hiding actionable warnings", () => {

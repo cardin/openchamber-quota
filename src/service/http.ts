@@ -2,11 +2,11 @@ import https from "node:https";
 import {
   HttpError,
   effectiveTimeout,
-  parseRetryAt,
+  parseRetryHeader,
 } from "../core/http-error.ts";
 import type { HttpOptions, HttpResult } from "../core/http-error.ts";
 
-export { HttpError, parseRetryAt, effectiveTimeout } from "../core/http-error.ts";
+export { HttpError, parseRetryAt, parseRetryHeader, effectiveTimeout } from "../core/http-error.ts";
 export type { HttpOptions, HttpResult } from "../core/http-error.ts";
 
 const requestOnce = (url: string, options: HttpOptions): Promise<HttpResult> =>
@@ -63,7 +63,7 @@ const requestOnce = (url: string, options: HttpOptions): Promise<HttpResult> =>
                 "rate_limited",
                 "Rate limited.",
                 status,
-                parseRetryAt(response.headers["retry-after"], Date.now()),
+                parseRetryHeader((name) => response.headers[name], Date.now()),
               ),
             );
             return;

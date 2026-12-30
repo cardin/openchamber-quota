@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { HttpError } from "../../src/core/http-error.ts";
 import { AZURE_COST } from "../../src/core/bridge.ts";
+import { formatReset, formatResetShort } from "../../src/core/normalize.ts";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 import { okEntry, toProviderError } from "../../src/opencode-plugin/fetch.ts";
 import { renderProvider } from "../../src/section/view/window.ts";
@@ -125,6 +126,7 @@ describe("Azure cost and budget", () => {
     expect(html).toContain('<span class="quota-value-limit">$800</span>');
     expect(html).not.toContain("$800.00");
     expect(html).toContain('title="$273.94 remaining of $800 monthly budget"');
+    expect(html).toContain('<span class="quota-reset" title="Budget resets in 1d 12h">1d 12h</span>');
     expect(html).toContain('role="img" aria-label="Monthly 34% remaining, $273.94 remaining of $800 monthly budget, Budget resets in 1d 12h"');
     expect(html).toContain("34%");
     expect(html).toContain('class="quota-benchmark"');
@@ -157,10 +159,14 @@ describe("Azure cost and budget", () => {
     expect(remaining).toContain('<span class="quota-value-current">$60</span>');
     expect(remaining).toContain('<span class="quota-value-limit">$100.50</span>');
     expect(remaining).toContain('title="$60 remaining of $100.50 monthly budget"');
-    expect(remaining).toContain('title="Budget resets in 1d 12h"');
+    expect(remaining).toContain('<span class="quota-reset" title="Budget resets in 1d 12h">1d 12h</span>');
 
+    const resetAt = "2027-01-01T00:00:00.000Z";
     const absolute = renderProvider(withCents, { ...DEFAULT_SELECTION, resetTime: "absolute" }, now);
-    expect(absolute).toMatch(/title="Budget resets on [^"]+"/);
+    const absoluteShort = formatResetShort(resetAt, "absolute", now);
+    const absoluteFull = formatReset(resetAt, "absolute", now);
+    expect(absolute).toContain(`<span class="quota-reset" title="Budget resets on ${absoluteFull}">${absoluteShort}</span>`);
+    expect(absolute).toContain(`aria-label="Monthly 60% remaining, $60 remaining of $100.50 monthly budget, Budget resets on ${absoluteFull}"`);
     expect(absolute).not.toContain('title="Budget resets in 1d 12h"');
     const used = renderProvider(withCents, { ...DEFAULT_SELECTION, quotaDisplay: "used" }, now);
     expect(used).toContain('title="$40.50 spent of $100.50 monthly budget"');

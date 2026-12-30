@@ -1,7 +1,7 @@
 import {
   HttpError,
   effectiveTimeout,
-  parseRetryAt,
+  parseRetryHeader,
 } from "../core/http-error.ts";
 import type { HttpOptions, HttpResult } from "../core/http-error.ts";
 
@@ -82,11 +82,11 @@ export const requestJson = async (
         "rate_limited",
         "Rate limited.",
         status,
-        parseRetryAt(response.headers.get("retry-after") ?? undefined, Date.now()),
+        parseRetryHeader((name) => response.headers.get(name) ?? undefined, Date.now()),
       );
     }
     if (status === 503) {
-      const retryAt = parseRetryAt(response.headers.get("retry-after") ?? undefined, Date.now());
+      const retryAt = parseRetryHeader((name) => response.headers.get(name) ?? undefined, Date.now());
       if (retryAt) {
         await response.body?.cancel();
         throw new HttpError(

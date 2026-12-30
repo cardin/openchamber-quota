@@ -58,7 +58,7 @@ const deps = async (): Promise<{
         openai: 300_000,
         tavily: 300_000,
         exa: 300_000,
-        "azure-cost": 300_000,
+        "azure-cost": 14_400_000,
       },
       allocationEpoch: null,
       serverTime: NOW,

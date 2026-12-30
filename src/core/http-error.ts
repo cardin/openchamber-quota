@@ -31,11 +31,43 @@ export const parseRetryAt = (
   now: number,
 ): string | undefined => {
   if (!value) return undefined;
-  const raw = Array.isArray(value) ? value[0] : value;
+  const raw = (Array.isArray(value) ? value[0] : value)?.trim();
+  if (!raw) return undefined;
   const seconds = Number(raw);
-  if (Number.isFinite(seconds)) return new Date(now + seconds * 1000).toISOString();
+  if (Number.isFinite(seconds)) {
+    const date = new Date(now + seconds * 1000);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  }
   const date = Date.parse(raw);
-  return Number.isFinite(date) ? new Date(date).toISOString() : undefined;
+  if (!Number.isFinite(date)) return undefined;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : undefined;
+};
+
+/** Azure throttle headers plus the standard Retry-After header. */
+export const RETRY_AFTER_HEADERS = [
+  "retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after",
+  "x-ms-ratelimit-microsoft.consumption-retry-after",
+] as const;
+
+/**
+ * Parse every supported throttle header (seconds or HTTP-date) and honor the
+ * latest valid value. Header values are never included in errors or logs.
+ */
+export const parseRetryHeader = (
+  get: (name: string) => string | string[] | undefined,
+  now: number,
+): string | undefined => {
+  let latest: number | undefined;
+  for (const name of RETRY_AFTER_HEADERS) {
+    const parsed = parseRetryAt(get(name), now);
+    if (!parsed) continue;
+    const at = Date.parse(parsed);
+    if (!Number.isFinite(at)) continue;
+    if (latest === undefined || at > latest) latest = at;
+  }
+  return latest === undefined ? undefined : new Date(latest).toISOString();
 };
 
 /**

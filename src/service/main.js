@@ -7792,10 +7792,17 @@ var BridgeTiming = {
   sectionWaitMs: 15000,
   staleAfterMs: 600000
 };
+var PROVIDER_MIN_INTERVAL_MS = 300000;
+var AZURE_COST_FETCH_INTERVAL_MS = 4 * 60 * 60000;
+var AZURE_COST_STALE_GRACE_MS = 60 * 60000;
+var AZURE_COST_STALE_AFTER_MS = AZURE_COST_FETCH_INTERVAL_MS + AZURE_COST_STALE_GRACE_MS;
+var AZURE_COST_EVENT_MIN_INTERVAL_MS = 15 * 60000;
+var providerFetchIntervalMs = (id) => id === AZURE_COST.id ? AZURE_COST_FETCH_INTERVAL_MS : PROVIDER_MIN_INTERVAL_MS;
+var providerStaleAfterMs = (kind) => kind === AZURE_COST.kind ? AZURE_COST_STALE_AFTER_MS : BridgeTiming.staleAfterMs;
 var bridgeMinimums = (version = 3) => {
   const result = {};
   for (const id of bridgeProviderIds(version))
-    result[id] = BridgeTiming.fetchIntervalMs;
+    result[id] = providerFetchIntervalMs(id);
   return result;
 };
 var BACKOFF_MAX_MS = 15 * 60000;
@@ -8271,8 +8278,9 @@ var isStaleSample = (provider, now) => {
   if (!provider.fetchedAt)
     return false;
   const fetched = Date.parse(provider.fetchedAt);
-  return Number.isFinite(fetched) && now - fetched >= BridgeTiming.staleAfterMs;
+  return Number.isFinite(fetched) && now - fetched >= providerStaleAfterMs(provider.kind);
 };
+var staleMessageFor = (provider) => provider.kind === "azure-cost" ? "The last reading is more than five hours old." : "The last reading is more than ten minutes old.";
 
 // src/service/bridge.ts
 var isRecord = (value) => !!value && typeof value === "object" && !Array.isArray(value);
@@ -9037,7 +9045,7 @@ class SnapshotService {
           ...current,
           error: {
             code: "provider_error",
-            message: "The last reading is more than ten minutes old."
+            message: staleMessageFor(current)
           }
         };
       }
