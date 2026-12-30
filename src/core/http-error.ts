@@ -44,10 +44,13 @@ export const parseRetryAt = (
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : undefined;
 };
 
-/** Azure throttle headers plus the standard Retry-After header. */
+/** Standard Retry-After, all four Azure Cost Management limits, and Consumption. */
 export const RETRY_AFTER_HEADERS = [
   "retry-after",
   "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+  "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
   "x-ms-ratelimit-microsoft.consumption-retry-after",
 ] as const;
 

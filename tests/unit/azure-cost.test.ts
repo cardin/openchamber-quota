@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { HttpError } from "../../src/core/http-error.ts";
+import { HttpError, RETRY_AFTER_HEADERS } from "../../src/core/http-error.ts";
 import { AZURE_COST } from "../../src/core/bridge.ts";
 import { formatReset, formatResetShort } from "../../src/core/normalize.ts";
 import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 import { okEntry, toProviderError } from "../../src/opencode-plugin/fetch.ts";
+import { requestJson } from "../../src/opencode-plugin/http.ts";
 import { renderProvider } from "../../src/section/view/window.ts";
 import { renderProviderStatus as renderSettingsProviders } from "../../src/section/view/providers.ts";
 import {
+  AZURE_CLIENT_TYPE,
   azureCostFingerprint,
   fetchAzureCostBudget,
   getAzureArmToken,
@@ -70,8 +72,13 @@ describe("Azure cost and budget", () => {
       throw new Error("unexpected URL");
     }), token);
     expect(calls.map((call) => call.url)).toEqual([budgetUrl, costUrl]);
+    expect(AZURE_CLIENT_TYPE).toBe("openchamber-quota");
     expect(calls[0].options).toMatchObject({
-      headers: { Authorization: "Bearer synthetic-token", Accept: "application/json" },
+      headers: {
+        Authorization: "Bearer synthetic-token",
+        Accept: "application/json",
+        ClientType: AZURE_CLIENT_TYPE,
+      },
     });
     expect(calls[1].options).toMatchObject({
       method: "POST",
@@ -79,6 +86,7 @@ describe("Azure cost and budget", () => {
         Authorization: "Bearer synthetic-token",
         Accept: "application/json",
         "Content-Type": "application/json",
+        ClientType: AZURE_CLIENT_TYPE,
       },
     });
     expect(JSON.parse((calls[1].options as { body: string }).body)).toEqual({
@@ -217,6 +225,70 @@ describe("Azure cost and budget", () => {
         limit: { value: 800, unit: "USD" },
         remainingPercent: 50,
       });
+    }
+  });
+
+  test("sends the stable ClientType header on every budget and cost page", async () => {
+    const budgetNext = `${budgetUrl}&%24skiptoken=budget-page-2`;
+    const costNext = `${costUrl}&%24skiptoken=cost-page-2`;
+    const seen: Array<Record<string, string>> = [];
+    const requestJsonStub: AdapterContext["requestJson"] = async (url, options) => {
+      seen.push({ ...(options.headers ?? {}) });
+      if (url === budgetUrl) return { status: 200, body: { value: [], nextLink: budgetNext } };
+      if (url === budgetNext) return { status: 200, body: { value: [budgetRecord()] } };
+      if (url === costUrl) return { status: 200, body: costResponse([], undefined, costNext) };
+      if (url === costNext) return { status: 200, body: costResponse([[100, 20261230, "USD"]]) };
+      throw new Error("unexpected URL");
+    };
+    const result = await fetchAzureCostBudget(scope, context(requestJsonStub), token);
+    expect(result.windows[0]?.used?.value).toBe(100);
+    expect(seen).toHaveLength(4);
+    for (const headers of seen) {
+      expect(headers.ClientType).toBe(AZURE_CLIENT_TYPE);
+      expect(headers.Authorization).toBe("Bearer synthetic-token");
+      expect(headers.Accept).toBe("application/json");
+    }
+  });
+
+  test("surfaces synthetic 429s with every throttle header through the real transport", async () => {
+    const originalFetch = globalThis.fetch;
+    const retryDate = "2026-12-31T12:34:56.000Z";
+    try {
+      for (const header of RETRY_AFTER_HEADERS) {
+        globalThis.fetch = ((input: URL | RequestInfo, init?: RequestInit) => {
+          const url = String(input);
+          const requestHeaders = new Headers(init?.headers);
+          if (url.includes("/Microsoft.Consumption/budgets")) {
+            expect(requestHeaders.get("ClientType")).toBe(AZURE_CLIENT_TYPE);
+            return Promise.resolve(new Response(JSON.stringify({ value: [budgetRecord()] }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }));
+          }
+          if (url.includes("/Microsoft.CostManagement/query")) {
+            expect(init?.method).toBe("POST");
+            expect(requestHeaders.get("ClientType")).toBe(AZURE_CLIENT_TYPE);
+            expect(requestHeaders.get("Content-Type")).toBe("application/json");
+            return Promise.resolve(new Response("throttled", {
+              status: 429,
+              headers: { [header]: "Thu, 31 Dec 2026 12:34:56 GMT" },
+            }));
+          }
+          throw new Error("unexpected request");
+        }) as typeof fetch;
+        const failure = await fetchAzureCostBudget(scope, context(requestJson), token)
+          .catch((caught) => caught);
+        expect(failure).toBeInstanceOf(HttpError);
+        expect(failure).toMatchObject({
+          code: "rate_limited",
+          status: 429,
+          retryAt: retryDate,
+          message: "Azure rate limited the cost request. Wait before trying again.",
+        });
+        expect(JSON.stringify(failure)).not.toContain(header);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 
