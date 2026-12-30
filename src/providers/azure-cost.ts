@@ -11,7 +11,8 @@ const BUDGETS_API_VERSION = "2023-05-01";
 const MAX_PAGES = 8;
 const MAX_BYTES = 512 * 1024;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const COST_NOTE = "Azure cost data can lag; recent usage may be missing and budget left may be overstated.";
+export const COST_NOTE =
+  "Azure cost data can lag by 12–24 hours. Recent spending may be missing.";
 
 export type AzureCostScope = { subscriptionId: string };
 
@@ -368,7 +369,7 @@ export const fetchAzureCostBudget = async (
   return {
     windows: [{
       id: "monthly-budget",
-      label: "Monthly budget",
+      label: "Monthly",
       remainingPercent,
       resetAt: new Date(resetAt).toISOString(),
       durationSeconds,

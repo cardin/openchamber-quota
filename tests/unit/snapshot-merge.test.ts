@@ -68,7 +68,7 @@ describe("snapshot merge", () => {
   test("an Azure cost reading keeps its delayed-billing note through success", () => {
     const first = mergeBridgeResult(emptyState(), bridgeProviders(), NOW);
     const cost = first.current["bridge-azure-cost"];
-    expect(cost.note).toContain("Azure cost data can lag");
+    expect(cost.note).toBe("Azure cost data can lag by 12–24 hours. Recent spending may be missing.");
     expect(cost.windows).toHaveLength(1);
     expect(cost.windows[0]).toMatchObject({ id: "monthly-budget", remainingPercent: 50 });
   });

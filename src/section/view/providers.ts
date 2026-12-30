@@ -52,7 +52,9 @@ const statusFor = (provider: ProviderSnapshot): ProviderRowStatus => {
   return {
     label: "Connected",
     tone: "ok",
-    detail: "",
+    detail: provider.kind === "azure-cost"
+      ? "Based on Azure Cost Management actual costs. Updates may lag by 12–24 hours."
+      : "",
   };
 };
 

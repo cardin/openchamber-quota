@@ -55,7 +55,8 @@ describe("display", () => {
       }],
     };
     const html = renderProvider(provider, usedSelection, NOW);
-    expect(html).toContain("179 / 1000");
+    expect(html).toContain('<span class="quota-value-current">179</span>');
+    expect(html).toContain('<span class="quota-value-limit">1000</span>');
     expect(html).toContain("width:17.90%");
     expect(html).toContain("$12.50 / $50.00");
     expect(html).toContain("width:25.00%");
@@ -239,7 +240,8 @@ describe("display", () => {
       DEFAULT_SELECTION,
       NOW,
     );
-    expect(html).toContain("821 / 1000");
+    expect(html).toContain('<span class="quota-value-current">821</span>');
+    expect(html).toContain('<span class="quota-value-limit">1000</span>');
     expect(html).toContain("resets");
     expect(html).toContain("width:82.10%");
     expect(html).not.toContain(">82%<");
@@ -403,5 +405,26 @@ describe("display", () => {
     expect(html).not.toContain("Refreshing…");
     expect(html).not.toContain("quota-row-loading");
     expect(html).not.toContain("Loading quota…");
+  });
+
+  test("provider notes use header info disclosure without hiding actionable warnings", () => {
+    const base = fixtureSnapshot().providers[0];
+    const note = "Provider note details.";
+    const ok = renderProvider({ ...base, note }, DEFAULT_SELECTION, NOW);
+    expect(ok).toContain('class="quota-info-trigger"');
+    expect(ok).toContain('aria-label="About Fixture data"');
+    expect(ok).toContain(`role="tooltip">${note}</span>`);
+    expect(ok).toContain("<h3>");
+    expect(ok).not.toContain("quota-window-status");
+
+    const stale = renderProvider({
+      ...base,
+      note,
+      error: { code: "provider_error" as const, message: "Provider is stale." },
+    }, DEFAULT_SELECTION, NOW);
+    expect(stale).toContain('class="quota-info-trigger"');
+    expect(stale).toContain('class="quota-warning-trigger"');
+    expect(stale).toContain('role="tooltip">Provider is stale. Last sampled just now.</span>');
+    expect(stale.match(/role="tooltip"/g)).toHaveLength(2);
   });
 });

@@ -4,10 +4,99 @@ import { DEFAULT_SELECTION } from "../../src/core/types.ts";
 import { renderProviderSection } from "../../src/section/view/provider-section.ts";
 import { renderSelector } from "../../src/section/view/selector.ts";
 import { renderProvider } from "../../src/section/view/window.ts";
+import { bindProviderInfoDisclosures } from "../../src/section/info-disclosure.ts";
 import { NOW, RESET } from "../fixtures/provider.ts";
 
 const sectionCss = readFileSync(new URL("../../src/section/style.css", import.meta.url), "utf8");
 const settingsCss = readFileSync(new URL("../../src/settings/style.css", import.meta.url), "utf8");
+const AZURE_NOW = Date.UTC(2026, 11, 30, 9);
+const AZURE_NOTE = "Azure cost data can lag by 12–24 hours. Recent spending may be missing.";
+
+const azureProvider = () => ({
+  connectionId: "bridge-azure-cost",
+  kind: "azure-cost" as const,
+  label: "Azure Foundry",
+  state: "ok" as const,
+  windows: [{
+    id: "monthly-budget",
+    label: "Monthly",
+    remainingPercent: 100 * (1 - 526.057684 / 800),
+    resetAt: "2027-01-01T00:00:00.000Z",
+    durationSeconds: 31 * 86_400,
+    used: { value: 526.057684, unit: "USD" },
+    limit: { value: 800, unit: "USD" },
+  }],
+  caps: [],
+  balances: [],
+  note: AZURE_NOTE,
+  fetchedAt: new Date(AZURE_NOW).toISOString(),
+  refreshing: false,
+});
+
+const otherProvider = () => ({
+  connectionId: "bridge-openrouter",
+  kind: "openrouter" as const,
+  label: "OpenRouter",
+  state: "ok" as const,
+  windows: [{
+    id: "primary",
+    label: "Primary",
+    remainingPercent: 50,
+    resetAt: "2027-01-01T00:00:00.000Z",
+    durationSeconds: 86_400,
+  }],
+  caps: [],
+  balances: [],
+  note: "Other provider note.",
+  fetchedAt: new Date(AZURE_NOW).toISOString(),
+  refreshing: false,
+});
+
+const panelPage = (content: string, withBodyRefresh = false): string =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
+    :root {
+      --oc-bg:#faf9f7; --oc-fg:#262521; --oc-muted:#696960;
+      --oc-border:rgba(229,225,222,.75); --oc-primary:#b35017;
+      --oc-warning:#886914; --oc-error:#b7493f; --oc-elevated:#f3f2f0;
+      --oc-hover:rgba(38,37,33,.08); --oc-font:system-ui,sans-serif; --oc-radius:8px;
+    }
+    ${sectionCss}
+  </style></head><body>
+    <div id="root"${withBodyRefresh ? ' class="body-refresh"' : ""}>${content}</div>
+  </body></html>`;
+
+const azureMarkup = (): string =>
+  renderProvider(azureProvider(), DEFAULT_SELECTION, AZURE_NOW);
+
+const providerMarkup = (reverse = false): string =>
+  (reverse ? [otherProvider(), azureProvider()] : [azureProvider(), otherProvider()])
+    .map((provider) => renderProvider(provider, DEFAULT_SELECTION, AZURE_NOW))
+    .join("");
+
+const azurePage = (withBodyRefresh = false): string =>
+  panelPage(azureMarkup(), withBodyRefresh);
+
+const bindInfoDisclosures = async (page: import("@playwright/test").Page): Promise<void> => {
+  await page.addScriptTag({
+    content: `window.__providerInfo = (${bindProviderInfoDisclosures.toString()})(document.getElementById("root"), () => {});`,
+  });
+};
+
+const simulatePollRender = async (
+  page: import("@playwright/test").Page,
+  markup: string,
+): Promise<void> => {
+  await page.evaluate((html) => {
+    const active = document.activeElement;
+    const focusedId = active instanceof Element &&
+      active.matches(".quota-info-trigger, .quota-warning-trigger") ? active.id : "";
+    const root = document.getElementById("root");
+    if (!root) throw new Error("Missing root");
+    root.innerHTML = html;
+    (window as unknown as { __providerInfo?: { sync: () => void } }).__providerInfo?.sync();
+    if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
+  }, markup);
+};
 
 const tokens = {
   light: {
@@ -376,4 +465,247 @@ test("representative bars render warning, danger, and a benchmark", async ({ pag
   await expect(page.locator(".quota-bar.state-danger")).toHaveCount(1);
   await expect(page.locator(".quota-bar.state-default")).toHaveCount(1);
   await expect(page.locator(".quota-benchmark")).toHaveCount(3);
+});
+
+test("Azure cost info disclosure opens on hover, focus, or click and dismisses Escape/outside", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.setContent(azurePage());
+  await bindInfoDisclosures(page);
+  const info = page.getByRole("button", { name: "About Azure cost data" });
+  const tooltip = page.locator("#quota-info-bridge-azure-cost-details");
+  await expect(info).toHaveCount(1);
+  await expect(info).toHaveAccessibleName("About Azure cost data");
+  await expect(info).toHaveAccessibleDescription(AZURE_NOTE);
+  await expect(tooltip).toBeHidden();
+
+  const hitbox = await info.boundingBox();
+  expect(hitbox).toBeTruthy();
+  if (!hitbox) return;
+  expect(hitbox.width).toBeGreaterThanOrEqual(24);
+  expect(hitbox.height).toBeGreaterThanOrEqual(24);
+
+  await info.hover();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toHaveText(AZURE_NOTE);
+  const tooltipBox = await tooltip.boundingBox();
+  const viewport = page.viewportSize();
+  expect(tooltipBox && viewport && tooltipBox.x >= 0 &&
+    tooltipBox.x + tooltipBox.width <= viewport.width + 1).toBe(true);
+  expect(await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+  )).toBe(false);
+  await page.mouse.move(2, 2);
+  await expect(tooltip).toBeHidden();
+
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(info).toBeFocused();
+  await expect(tooltip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+
+  await info.click();
+  await expect(tooltip).toBeVisible();
+  await page.mouse.click(2, 2);
+  await expect(tooltip).toBeHidden();
+});
+
+test("Azure cost info disclosure opens on touch tap and dismisses on outside tap", async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 320, height: 640 } });
+  const page = await context.newPage();
+  try {
+    await page.setContent(azurePage());
+    await bindInfoDisclosures(page);
+    const info = page.locator("#quota-info-bridge-azure-cost");
+    const tooltip = page.locator("#quota-info-bridge-azure-cost-details");
+    await info.tap();
+    await expect(tooltip).toBeVisible();
+    await expect(info).toHaveAttribute("data-open", "true");
+    await simulatePollRender(page, azureMarkup());
+    await expect(info).toHaveAttribute("data-open", "true");
+    await expect(tooltip).toBeVisible();
+    await page.touchscreen.tap(2, 2);
+    await expect(tooltip).toBeHidden();
+    await expect(info).toHaveAttribute("data-dismissed", "true");
+    await simulatePollRender(page, azureMarkup());
+    await expect(info).toHaveAttribute("data-dismissed", "true");
+    await expect(tooltip).toBeHidden();
+    await info.tap();
+    await expect(tooltip).toBeVisible();
+    await expect(info).toHaveAttribute("data-open", "true");
+  } finally {
+    await context.close();
+  }
+});
+
+test("provider info disclosure state survives full poll re-renders and cleanup", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page.setContent(panelPage(providerMarkup(false)));
+  await bindInfoDisclosures(page);
+  const info = () => page.locator("#quota-info-bridge-azure-cost");
+  const tooltip = () => page.locator("#quota-info-bridge-azure-cost-details");
+  const otherInfo = () => page.locator("#quota-info-bridge-openrouter");
+  const otherTooltip = () => page.locator("#quota-info-bridge-openrouter-details");
+
+  // Hover opens without pinning; leaving closes.
+  await info().hover();
+  await expect(tooltip()).toBeVisible();
+  await page.mouse.move(2, 2);
+  await expect(tooltip()).toBeHidden();
+
+  // Click pins; a poll that replaces every provider node keeps it pinned.
+  await info().click();
+  await expect(tooltip()).toBeVisible();
+  await expect(info()).toHaveAttribute("data-open", "true");
+  await page.mouse.move(2, 2);
+  await simulatePollRender(page, providerMarkup(true));
+  await expect(info()).toHaveAttribute("data-open", "true");
+  await expect(tooltip()).toBeVisible();
+  await expect(otherTooltip()).toBeHidden();
+  await expect(otherInfo()).not.toHaveAttribute("data-open", "true");
+
+  // Outside tap dismisses; a poll keeps it dismissed and hover does not reopen.
+  await page.mouse.click(2, 2);
+  await expect(tooltip()).toBeHidden();
+  await expect(info()).toHaveAttribute("data-dismissed", "true");
+  await simulatePollRender(page, providerMarkup(false));
+  await expect(info()).toHaveAttribute("data-dismissed", "true");
+  await expect(tooltip()).toBeHidden();
+  await info().hover();
+  await expect(tooltip()).toBeHidden();
+  await page.mouse.move(2, 2);
+
+  // Reopen, Escape via keyboard, then poll focus restoration keeps it dismissed.
+  await info().click();
+  await expect(tooltip()).toBeVisible();
+  await expect(info()).not.toHaveAttribute("data-dismissed", "true");
+  await page.mouse.move(2, 2);
+  await page.locator(".quota-provider-toggle").first().focus();
+  await page.keyboard.press("Tab");
+  await expect(info()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(tooltip()).toBeHidden();
+  await expect(info()).toHaveAttribute("data-dismissed", "true");
+  await simulatePollRender(page, providerMarkup(true));
+  await expect(info()).toBeFocused();
+  await expect(info()).toHaveAttribute("data-dismissed", "true");
+  await expect(tooltip()).toBeHidden();
+
+  // Explicit keyboard activation reopens; pinned state still survives a poll.
+  await page.keyboard.press("Enter");
+  await expect(tooltip()).toBeVisible();
+  await expect(info()).toHaveAttribute("data-open", "true");
+  await expect(info()).not.toHaveAttribute("data-dismissed", "true");
+  await simulatePollRender(page, providerMarkup(false));
+  await expect(info()).toBeFocused();
+  await expect(info()).toHaveAttribute("data-open", "true");
+  await expect(tooltip()).toBeVisible();
+
+  // Opening another provider closes Azure without losing per-provider identity.
+  await otherInfo().click();
+  await expect(otherTooltip()).toBeVisible();
+  await expect(tooltip()).toBeHidden();
+  await expect(otherInfo()).toHaveAttribute("data-open", "true");
+  await expect(info()).not.toHaveAttribute("data-open", "true");
+  await page.mouse.move(2, 2);
+  await simulatePollRender(page, providerMarkup(true));
+  await expect(otherTooltip()).toBeVisible();
+  await expect(tooltip()).toBeHidden();
+
+  // Destroy clears state and removes listeners; later renders do not revive it.
+  await page.evaluate(() => {
+    (window as unknown as { __providerInfo?: { destroy: () => void } }).__providerInfo?.destroy();
+  });
+  await page.mouse.move(2, 2);
+  await expect(otherTooltip()).toBeHidden();
+  await simulatePollRender(page, providerMarkup(false));
+  await otherInfo().click();
+  await page.mouse.move(2, 2);
+  await expect(otherInfo()).not.toHaveAttribute("data-open", "true");
+  await expect(otherTooltip()).toBeHidden();
+});
+
+test("Azure cost row stays compact without overlap and wraps its reset when narrow", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.setContent(azurePage(true));
+  await expect(page.locator(".quota-label")).toHaveText("Monthly");
+  await expect(page.locator(".quota-window-status")).toHaveCount(0);
+  const rowText = await page.locator(".quota-row-window").innerText();
+  expect(rowText).not.toContain(AZURE_NOTE);
+  expect(rowText).toContain("$273.94");
+  expect(rowText).toContain("$800");
+  expect(rowText).not.toContain("$800.00");
+  expect(rowText).toContain("1d 15h");
+
+  const boxes = await page.evaluate(() => {
+    const box = (selector: string) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      return rect
+        ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width }
+        : null;
+    };
+    return {
+      label: box(".quota-label"),
+      bar: box(".quota-bar"),
+      value: box(".quota-value"),
+      reset: box(".quota-reset"),
+    };
+  });
+  expect(boxes.label && boxes.bar && boxes.value && boxes.reset).toBeTruthy();
+  if (!boxes.label || !boxes.bar || !boxes.value || !boxes.reset) return;
+  expect(boxes.label.right).toBeLessThanOrEqual(boxes.bar.left + 0.5);
+  expect(boxes.bar.width).toBeGreaterThanOrEqual(40);
+  expect(boxes.bar.right).toBeLessThanOrEqual(boxes.value.left + 0.5);
+  expect(boxes.value.right).toBeLessThanOrEqual(boxes.reset.left + 0.5);
+  const center = (box: { top: number; bottom: number }) => (box.top + box.bottom) / 2;
+  expect(Math.abs(center(boxes.label) - center(boxes.value))).toBeLessThan(6);
+  expect(await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+  )).toBe(false);
+
+  const styles = await page.evaluate(() => {
+    const current = getComputedStyle(document.querySelector(".quota-value-current")!);
+    const limit = getComputedStyle(document.querySelector(".quota-value-limit")!);
+    const value = getComputedStyle(document.querySelector(".quota-value")!);
+    return {
+      currentColor: current.color,
+      limitColor: limit.color,
+      currentWeight: Number(current.fontWeight),
+      numeric: value.fontVariantNumeric,
+    };
+  });
+  expect(styles.currentColor).not.toBe(styles.limitColor);
+  expect(styles.currentWeight).toBeGreaterThanOrEqual(500);
+  expect(styles.numeric).toContain("tabular-nums");
+
+  await page.setViewportSize({ width: 250, height: 640 });
+  const narrow = await page.evaluate(() => {
+    const box = (selector: string) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      return rect
+        ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width }
+        : null;
+    };
+    return {
+      label: box(".quota-label"),
+      bar: box(".quota-bar"),
+      value: box(".quota-value"),
+      reset: box(".quota-reset"),
+    };
+  });
+  expect(narrow.label && narrow.bar && narrow.value && narrow.reset).toBeTruthy();
+  if (!narrow.label || !narrow.bar || !narrow.value || !narrow.reset) return;
+  const overlaps = (
+    a: { left: number; right: number; top: number; bottom: number },
+    b: { left: number; right: number; top: number; bottom: number },
+  ) => a.left < b.right - 0.5 && b.left < a.right - 0.5 &&
+    a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  expect(overlaps(narrow.label, narrow.bar)).toBe(false);
+  expect(overlaps(narrow.bar, narrow.value)).toBe(false);
+  expect(overlaps(narrow.value, narrow.reset)).toBe(false);
+  expect(narrow.reset.top).toBeGreaterThan(narrow.label.top + 2);
+  expect(narrow.bar.width).toBeGreaterThanOrEqual(40);
+  expect(await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+  )).toBe(false);
 });

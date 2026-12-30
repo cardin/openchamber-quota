@@ -120,7 +120,7 @@ describe("bridge service", () => {
       expect((await setScope(null, epochA)).status).toBe(200);
       expect((await post(epochA)).status).toBe(200);
       expect(projected()[6].windows).toHaveLength(1);
-      expect(projected()[6].note).toContain("Azure cost data can lag");
+      expect(projected()[6].note).toBe("Azure cost data can lag by 12–24 hours. Recent spending may be missing.");
 
       expect((await setScope(null, epochA)).status).toBe(200);
       expect(projected()[6].windows).toHaveLength(1);
