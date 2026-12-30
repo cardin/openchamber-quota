@@ -50,27 +50,24 @@ If Quotas keeps reporting that the OpenCode plugin is unavailable, check that th
 
 ### Azure Foundry
 
-**Rate limits:** Connect the `azure` provider in [OpenCode](https://opencode.ai/docs/providers/#azure) and use it normally. A key or Entra inference sign-in works if the deployment returns Azure rate-limit headers on an ordinary HTTP response. Quotas shows the latest observed primary response, without mixing deployments or sending a probe. A value with unknown reset is shown as historical. Custom endpoints and native WebSocket responses are not observed. OpenCode V2's provider ID is `azure`; `AZURE_RESOURCE_NAME` and legacy `AZURE_COGNITIVE_SERVICES_RESOURCE_NAME` both name the inference resource.
+Azure Foundry has two independent readings:
 
-**Regional allocation:** To opt in, open **Settings → Extensions → Quota display** and set **Azure quota subscription** (subscription ID), **Azure quota region** (such as `eastus2`) and **Azure quota meters** (one to eight comma-separated names such as `OpenAI.GlobalStandard.gpt-4o`). In a directly managed OpenCode config, use the [object form of the plugin entry](https://opencode.ai/docs/build/plugins/server/#options), with `package` pointing to the plugin and `options` containing `azureQuotaSubscription`, `azureQuotaRegion`, and `azureQuotaMeters`. Leave all three effective fields blank to disable.
+- **Rate limits:** Use the `azure` provider in [OpenCode](https://opencode.ai/docs/providers/#azure) with an API key or Entra sign-in. A normal inference request that returns Azure rate-limit headers updates the row; Quotas never sends a probe or extra inference. Custom endpoints and WebSocket traffic are not observed, and an unknown reset is shown as historical.
+- **Regional allocation:** Opt in with `AZURE_QUOTA_REGION` and `AZURE_QUOTA_METERS` in the OpenCode/OpenChamber process environment or the plugin settings. Set `AZURE_QUOTA_SUBSCRIPTION` to choose a subscription; if omitted while region and meters are present, the signed-in `az` default is captured when the plugin loads or reloads. Manual refresh does not recapture it. Nonblank plugin options override the environment per field; all fields blank disables allocation with no Azure CLI calls.
 
-Each field resolves independently: a nonblank plugin option wins; otherwise the OpenCode/OpenChamber process environment supplies `AZURE_QUOTA_SUBSCRIPTION`, `AZURE_QUOTA_REGION`, or `AZURE_QUOTA_METERS`. Set these variables in the environment that starts OpenCode/OpenChamber and reload the plugin or restart the process after changing them. If subscription is unset but both region and meters are supplied, the plugin captures the current signed-in Azure CLI default subscription using `az account show --query id --output tsv --only-show-errors` when the plugin loads or reloads; a manual quota refresh does not recapture it. Incomplete region or meter settings do not run that lookup. On the machine running OpenCode, install Azure CLI and sign in with `az login`; environment variables do not replace the CLI sign-in required for allocation, and API-key inference remains an independent row. The allocation bar shows how much quota has been assigned to deployments for the selected subscription, region and meter, in Azure's reported quota units. There is no reset. An inference API key cannot authorize this management read.
+**Allocation setup**
+- Install Azure CLI on the OpenCode machine and run `az login`. An inference API key cannot read allocation and does not replace this sign-in.
+- Use **Cognitive Services Usages Reader** at subscription scope (subscription **Reader** also works). Resource or resource-group roles alone are insufficient.
+- `AZURE_QUOTA_METERS` accepts 1–8 comma-separated model/SKU names, for example `OpenAI.GlobalStandard.gpt-4o`. Quotas shows the current scope's allocation in Azure quota units with no reset. The subscription ID stays private and is never sent to the service.
 
-To check **effective permission** without listing your role memberships, run this in a local shell. Set `AZURE_QUOTA_SUBSCRIPTION` to the intended subscription ID and `AZURE_QUOTA_REGION` to the region slug in that shell first. The command neither changes the Azure account nor prints its ID or token:
+To discover meter names, set `AZURE_QUOTA_SUBSCRIPTION` and `AZURE_QUOTA_REGION` in your shell, then run this read (it also verifies effective permission):
 
 ```bash
-url="https://management.azure.com/subscriptions/${AZURE_QUOTA_SUBSCRIPTION:?Set the subscription ID}/providers/Microsoft.CognitiveServices/locations/${AZURE_QUOTA_REGION:?Set the region slug}/usages?api-version=2025-06-01"
-if num=$(az rest --method get --subscription "$AZURE_QUOTA_SUBSCRIPTION" --url "$url" \
-  --query 'length(value)' --output tsv --only-show-errors 2>/dev/null); then
-  printf 'Regional usage read succeeded (%s rows on the first page).\n' "$num"
-else
-  printf 'Regional usage read failed. Check the Azure sign-in, subscription and region; see Quota settings for details.\n' >&2
-fi
+az rest --method get --url "https://management.azure.com/subscriptions/$AZURE_QUOTA_SUBSCRIPTION/providers/Microsoft.CognitiveServices/locations/$AZURE_QUOTA_REGION/usages?api-version=2025-06-01" \
+  --query 'value[?limit > `0`].name.value' --output tsv --only-show-errors
 ```
 
-To discover exact meter names, rerun the same `az rest` command with `` --query 'value[?limit > `0`].name.value' `` instead of `--query 'length(value)'`. Select the model/SKU meter for your deployment type. If Quota settings reports access denied, ask an Azure administrator to grant **Cognitive Services Usages Reader** at the **subscription** scope. An existing subscription **Reader** role also suffices. Resource and resource-group access alone do not grant this read. After signing in or correcting access, refresh Quotas; if the subscription came from the Azure CLI default and was missing or invalid, reload the plugin or restart OpenCode so the default can be captured again.
-
-When the OpenCode plugin reloads changed allocation settings, it clears the previous reading before checking the new scope. Azure readings appear once both the extension and the OpenCode plugin are updated; during a staggered upgrade the six original providers still refresh.
+After changing settings or signing in, refresh Quotas; if a CLI-default subscription was missing or invalid, reload the plugin or restart OpenCode. Full precedence, error and scope rules: [interfaces](docs/INTERFACES.md#azure-options-and-quota-readings) and [ADR-036](docs/ADR.md#adr-036-resolve-azure-allocation-settings-from-environment-and-cli-default).
 
 ## Make it yours
 
