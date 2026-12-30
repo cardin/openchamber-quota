@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import {
-  AZURE_ALLOCATION, AZURE_OBSERVATION, LEGACY_BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming,
+  AZURE_COST, LEGACY_BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming,
   bridgeProviderIds, bridgeRowsForIntegration, hasBridgeProviderSet, isAllocationEpoch,
 } from "../core/bridge.ts";
 import { pluginStatePath } from "../core/bridge-path.ts";
@@ -21,18 +21,16 @@ import { errorEntry, fetchProvider, okEntry, toProviderError } from "./fetch.ts"
 import { requestJson } from "./http.ts";
 import { PluginScheduler } from "./scheduler.ts";
 import type { PersistedSchedules, ScheduleReason } from "./scheduler.ts";
-import { discover, fetchState, postAllocationEpoch, postSnapshot } from "./bridge.ts";
+import { discover, fetchState, postAzureScope, postSnapshot } from "./bridge.ts";
 import { resolveSelectedCredentials } from "./credentials.ts";
 import type { CredentialOutcome, OpenCodeIntegration } from "./credentials.ts";
-import { observeAzure } from "./azure-observation.ts";
-import type { AzureSessionHooks, ObservedAzureQuota } from "./azure-observation.ts";
 import {
-  allocationScopeFingerprint,
-  fetchAzureAllocation,
+  azureCostFingerprint,
+  fetchAzureCostBudget,
   getAzureArmToken,
-  resolveAllocationScope,
-} from "../providers/azure-allocation.ts";
-import type { AllocationResolutionOptions, AllocationScope } from "../providers/azure-allocation.ts";
+  resolveAzureCostScope,
+} from "../providers/azure-cost.ts";
+import type { AzureCostResolutionOptions, AzureCostScope } from "../providers/azure-cost.ts";
 import { assertAdapterResult } from "../providers/validate.ts";
 
 type Transport = (url: string, options: HttpOptions) => Promise<HttpResult>;
@@ -47,10 +45,9 @@ export type LoopDeps = {
     timeoutMs?: number,
   ) => Promise<"accepted" | "obsolete" | "failed">;
   credentials: (id: BridgeProviderId) => Promise<CredentialOutcome>;
-  azureObservation?: () => ProviderSnapshot | undefined;
-  azureAllocation?: ProviderSnapshot | ((context: AdapterContext) => Promise<ProviderSnapshot>);
-  allocationFingerprint?: string;
-  registerAllocation?: (descriptor: BridgeDescriptor, previous: string | null, epoch: string | null) => Promise<boolean>;
+  azureCost?: ProviderSnapshot | ((context: AdapterContext) => Promise<ProviderSnapshot>);
+  azureCostFingerprint?: string;
+  registerAzureScope?: (descriptor: BridgeDescriptor, previous: string | null, epoch: string | null) => Promise<boolean>;
   transport?: Transport;
   loadSchedules: () => Promise<PersistedSchedules | undefined>;
   saveSchedules: (state: PersistedSchedules) => Promise<void>;
@@ -85,7 +82,6 @@ export class BridgeLoop {
   private bound: BridgeDescriptor | null = null;
   private lastState: BridgeState | null = null;
   private lastHandledRequest: string | null = null;
-  private publishedObservation: ProviderSnapshot | undefined;
   private allocation: PersistedSchedules["allocation"];
   private allocationDurable = false;
   private allocationSaveFailureReported = false;
@@ -189,8 +185,8 @@ export class BridgeLoop {
     if (this.scheduleTimer !== null) clearTimeout(this.scheduleTimer);
     const now = this.now();
     const interval = this.deps.intervalMs ?? BridgeTiming.fetchIntervalMs;
-    const allocationEnabled = this.bound.protocol === 2 && typeof this.deps.azureAllocation === "function";
-    const due = this.scheduler.earliestDue(now, allocationEnabled ? undefined : AZURE_ALLOCATION.id);
+    const costEnabled = this.lastState?.version === 3 && typeof this.deps.azureCost === "function";
+    const due = this.scheduler.earliestDue(now, costEnabled ? undefined : AZURE_COST.id);
     const delay = Math.max(1, Math.min(interval, due - now));
     this.scheduleTimer = setTimeout(() => {
       this.scheduleTimer = null;
@@ -256,17 +252,16 @@ export class BridgeLoop {
         );
         this.schedulesLoaded = true;
         this.lastHandledRequest = null;
-        this.publishedObservation = undefined;
         this.allocationReady = false;
       }
       this.bound = discovery.descriptor;
       this.lastState = discovery.state;
       const desiredEpoch = this.allocation?.epoch ?? null;
       let serviceEpoch = discovery.state.allocationEpoch ?? null;
-      const checkingScope = discovery.state.version === 2 &&
+      const checkingScope = discovery.state.version === 3 &&
         (serviceEpoch !== desiredEpoch || !this.allocationDurable);
       const initializing = !this.allocationReady;
-      if (checkingScope && this.deps.registerAllocation) {
+      if (checkingScope && this.deps.registerAzureScope) {
         this.allocationReady = false;
         const activeGeneration = this.generation;
         const stillOwned = async (): Promise<boolean> =>
@@ -279,7 +274,7 @@ export class BridgeLoop {
         // durably stored and verified.
         if (serviceEpoch !== null && serviceEpoch !== desiredEpoch) {
           if (!await stillOwned()) return;
-          if (!await this.deps.registerAllocation(discovery.descriptor, serviceEpoch, null)) return;
+          if (!await this.deps.registerAzureScope(discovery.descriptor, serviceEpoch, null)) return;
           if (!await stillOwned()) return;
           serviceEpoch = null;
           this.lastHandledRequest = null;
@@ -298,7 +293,7 @@ export class BridgeLoop {
         }
         if (serviceEpoch !== desiredEpoch) {
           if (!await stillOwned()) return;
-          if (!await this.deps.registerAllocation(discovery.descriptor, serviceEpoch, desiredEpoch)) return;
+          if (!await this.deps.registerAzureScope(discovery.descriptor, serviceEpoch, desiredEpoch)) return;
           if (!await stillOwned()) return;
           this.lastHandledRequest = null;
         }
@@ -314,9 +309,7 @@ export class BridgeLoop {
         void this.trigger(discovery.state.requestId, discovery.descriptor, discovery.state).catch(
           () => undefined,
         );
-      } else if (firstBind || initializing || checkingScope ||
-        (discovery.state.version === 2 && !discovery.state.refreshRequested &&
-          !this.cyclePromise && !this.publicationActive && this.hasNewObservation())) {
+      } else if (firstBind || initializing || checkingScope) {
         void this.trigger(null).catch(() => undefined);
       }
     } finally {
@@ -325,15 +318,15 @@ export class BridgeLoop {
   }
 
   private prepareAllocation(
-    version: 1 | 2,
+    version: 1 | 2 | 3,
     previous: PersistedSchedules["allocation"],
     recovery = false,
   ): void {
     this.allocation = previous;
-    const sameScope = previous?.fingerprint === this.deps.allocationFingerprint;
-    this.allocationDurable = version !== 2 || sameScope;
+    const sameScope = previous?.fingerprint === this.deps.azureCostFingerprint;
+    this.allocationDurable = version !== 3 || sameScope;
     this.allocationSaveFailureReported = false;
-    if (version !== 2) return;
+    if (version !== 3) return;
     if (sameScope) {
       // A marker written without its matching scheduler file (crash between
       // two atomic writes, or a legacy peer update) needs the one-time scope
@@ -341,7 +334,7 @@ export class BridgeLoop {
       if (recovery) this.scheduler.allocationScopeChanged();
       return;
     }
-    const fingerprint = this.deps.allocationFingerprint;
+    const fingerprint = this.deps.azureCostFingerprint;
     this.allocation = fingerprint ? { fingerprint, epoch: randomUUID() } : undefined;
     this.allocationDurable = false;
     this.scheduler.allocationScopeChanged();
@@ -354,16 +347,11 @@ export class BridgeLoop {
       typeof (error as { code?: unknown }).code === "string"
       ? ` (${(error as { code: string }).code})`
       : "";
-    console.warn(`Azure allocation scope could not be saved${code}; will retry on a later refresh discovery.`);
+    console.warn(`Azure scope could not be saved${code}; will retry on a later refresh discovery.`);
   }
 
   private saveSchedules(): Promise<void> {
     return this.deps.saveSchedules({ ...this.scheduler.exportState(), allocation: this.allocation });
-  }
-
-  private hasNewObservation(): boolean {
-    const sample = this.deps.azureObservation?.();
-    return sample !== undefined && sample !== this.publishedObservation;
   }
 
   /** Startup, timer, credential event and manual requests all end here. */
@@ -374,8 +362,8 @@ export class BridgeLoop {
     reason: ScheduleReason = requestId ? "manual" : "poll",
   ): Promise<CycleResult | null> {
     if (this.stopped || !descriptor) return null;
-    const version = state?.version ?? descriptor.protocol ?? 1;
-    if (version === 2 && this.deps.registerAllocation && !this.allocationReady) return null;
+    const version = state?.version ?? (descriptor.protocols?.includes(3) ? 3 : 1);
+    if (version === 3 && this.deps.registerAzureScope && !this.allocationReady) return null;
     const generation = this.generation;
     if (this.deps.ownsLock && !await this.stillOwnsLock()) return null;
     if (this.stopped || generation !== this.generation) return null;
@@ -387,7 +375,7 @@ export class BridgeLoop {
       requestId,
       generatedAt: result.generatedAt,
       providers: result.providers,
-      ...(version === 2 ? { allocationEpoch: this.allocation?.epoch ?? null } : {}),
+      ...(version === 3 ? { allocationEpoch: this.allocation?.epoch ?? null } : {}),
     };
     return await new Promise<CycleResult | null>((resolve) => {
       this.queuePublication({
@@ -515,8 +503,6 @@ export class BridgeLoop {
         if (this.stopped || job.generation !== this.generation) continue;
         if (posted === "accepted") {
           this.publicationFailureReported = false;
-          const sample = this.deps.azureObservation?.();
-          if (sample && job.result.providers.includes(sample)) this.publishedObservation = sample;
         }
         if (job.requestId && posted === "failed" && this.lastHandledRequest === job.requestId) {
           // Let the next one-second discovery retry the same pending request with
@@ -557,7 +543,7 @@ export class BridgeLoop {
     this.cycleDeadlineTimer.unref?.();
   }
 
-  private runCycle(version: 1 | 2, reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
+  private runCycle(version: 1 | 2 | 3, reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
     if (this.cyclePromise) {
       this.tightenCycle(requestDeadline);
       return this.cyclePromise;
@@ -569,7 +555,7 @@ export class BridgeLoop {
     return work;
   }
 
-  private async cycle(version: 1 | 2, reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
+  private async cycle(version: 1 | 2 | 3, reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
     const startedAt = this.now();
     this.cycleDeadlineAt = Math.min(
       startedAt + BridgeTiming.fetchTimeoutMs,
@@ -600,14 +586,11 @@ export class BridgeLoop {
       this.cycleDeadlineTimer.unref?.();
       const providers = await Promise.all(
         BRIDGE_PROVIDERS.filter((row) => bridgeProviderIds(version).includes(row.id)).map(async (row) => {
-          if (row.id === AZURE_OBSERVATION.id) {
-            return errorEntry(row, { code: "provider_error", message: bridgeWaitingMessage });
-          }
-          const allocation = this.deps.azureAllocation;
-          if (row.id === AZURE_ALLOCATION.id && typeof allocation !== "function") {
-            // Local setup status is not an ARM attempt and cannot be delayed
-            // by, or clear, a Retry-After from the previous configuration.
-            return allocation ?? notConfiguredEntry(row);
+          const azureCost = this.deps.azureCost;
+          if (row.id === AZURE_COST.id && typeof azureCost !== "function") {
+            // Local CLI/setup status is not an Azure request and cannot be
+            // delayed by, or clear, a Retry-After from a previous attempt.
+            return azureCost ?? notConfiguredEntry(row);
           }
           const minimum = this.lastState?.providerMinimums?.[row.id] ?? BridgeTiming.fetchIntervalMs;
             const joined = this.scheduler.isInFlight(row.id);
@@ -622,7 +605,7 @@ export class BridgeLoop {
             () => {
               if (this.now() >= this.cycleDeadlineAt || controller.signal.aborted) return Promise.resolve(timeout());
               const fetch = async () => {
-                if (row.id === AZURE_ALLOCATION.id && typeof allocation === "function") return allocation(context);
+                if (row.id === AZURE_COST.id && typeof azureCost === "function") return azureCost(context);
                 const outcome = await this.deps.credentials(row.id);
                 if (controller.signal.aborted || this.now() >= this.cycleDeadlineAt) return timeout();
                 return fetchProvider(row, outcome, context);
@@ -652,9 +635,6 @@ export class BridgeLoop {
           return decision.entry;
         }),
       );
-      const observation = this.deps.azureObservation?.();
-      const observationIndex = providers.findIndex((provider) => provider.connectionId === AZURE_OBSERVATION.connectionId);
-      if (observation && observationIndex !== -1) providers[observationIndex] = observation;
       const result = {
         providers,
         generatedAt: new Date(this.now()).toISOString(),
@@ -876,7 +856,6 @@ const readSchedule = async (serverId: string): Promise<PersistedSchedules | unde
 type PluginContext = {
   options?: Record<string, unknown>;
   integration?: OpenCodeIntegration;
-  session?: AzureSessionHooks;
   event?: {
     subscribe(options: {
       types: ("credential.updated" | "credential.switched")[];
@@ -891,39 +870,38 @@ const optionString = (value: unknown): string | undefined =>
 export const createLoop = async (
   context: PluginContext,
   lock?: CoordinatorLock,
-  observation?: () => ProviderSnapshot | undefined,
-  allocationResolution: AllocationResolutionOptions = {},
+  costResolution: AzureCostResolutionOptions = {},
 ): Promise<BridgeLoop> => {
   const preferred = optionString(context.options?.bridgeServerId);
   let serverId: string | null = null;
   let scheduleWrites = Promise.resolve();
   let persistedEpoch: string | undefined;
-  let allocation: LoopDeps["azureAllocation"];
-  let allocationFingerprint: string | undefined;
+  let azureCost: LoopDeps["azureCost"];
+  let azureCostScopeFingerprint: string | undefined;
   try {
-    const resolved = await resolveAllocationScope(context.options, allocationResolution);
+    const resolved = await resolveAzureCostScope(costResolution);
     if (resolved.kind === "ready") {
-      const scope = resolved.scope;
-      allocationFingerprint = allocationScopeFingerprint(scope);
-      const { run, platform } = allocationResolution;
+      const scope: AzureCostScope = resolved.scope;
+      azureCostScopeFingerprint = azureCostFingerprint(scope.subscriptionId);
+      const { run, platform } = costResolution;
       const getToken = run || platform
-        ? (targetScope: AllocationScope, context: AdapterContext) =>
+        ? (targetScope: AzureCostScope, context: AdapterContext) =>
             getAzureArmToken(targetScope, context, run, platform)
         : undefined;
-      allocation = async (adapterContext) => {
+      azureCost = async (adapterContext) => {
         try {
-          const result = await fetchAzureAllocation(scope, adapterContext, getToken);
+          const result = await fetchAzureCostBudget(scope, adapterContext, getToken);
           assertAdapterResult(result);
-          return okEntry(AZURE_ALLOCATION, result, adapterContext.now());
+          return okEntry(AZURE_COST, result, adapterContext.now());
         } catch (error) {
-          return errorEntry(AZURE_ALLOCATION, toProviderError(error));
+          return errorEntry(AZURE_COST, toProviderError(error));
         }
       };
-    } else if (resolved.kind === "invalid") {
-      allocation = errorEntry(AZURE_ALLOCATION, toProviderError(resolved.error));
+    } else {
+      azureCost = errorEntry(AZURE_COST, toProviderError(resolved.error));
     }
   } catch (error) {
-    allocation = errorEntry(AZURE_ALLOCATION, toProviderError(error));
+    azureCost = errorEntry(AZURE_COST, toProviderError(error));
   }
   return new BridgeLoop({
     ownsLock: lock?.owns,
@@ -934,10 +912,9 @@ export const createLoop = async (
     },
     fetchState: (descriptor) => fetchState(descriptor),
     post: (descriptor, snapshot, timeoutMs) => postSnapshot(descriptor, snapshot, timeoutMs),
-    azureObservation: observation,
-    azureAllocation: allocation,
-    allocationFingerprint,
-    registerAllocation: postAllocationEpoch,
+    azureCost,
+    azureCostFingerprint: azureCostScopeFingerprint,
+    registerAzureScope: postAzureScope,
     credentials: async (id) => {
       if (!context.integration) {
         return {
@@ -976,7 +953,7 @@ export const createLoop = async (
       const write = async () => {
         if (bound && (!lock || await lock.owns())) {
           const { allocation, allocationRecovery: _recovery, ...timing } = state;
-          // Write scheduler timing with its linked epoch first, then publish
+          // Write scheduler timing with its linked Azure scope epoch first, then publish
           // the scope marker last. The save resolves only after both files
           // are durable; a crash between writes leaves a detectable mismatch
           // and the marker is never ahead of its scope recovery state.
@@ -998,20 +975,6 @@ export const createLoop = async (
 
 const PLUGIN_ID = "openchamber.quota-display";
 
-// Locations in this OpenCode process may use the same bridge although only
-// one owns its polling lock. Share their latest sample by verified server ID.
-const observedByServer = new Map<string, ObservedAzureQuota>();
-const shareObservation = (serverId: string, observed: ObservedAzureQuota): void => {
-  const previous = observedByServer.get(serverId);
-  if (previous && previous.sequence >= observed.sequence) return;
-  observedByServer.delete(serverId);
-  observedByServer.set(serverId, observed);
-  if (observedByServer.size > 16) {
-    const oldest = observedByServer.keys().next().value;
-    if (oldest) observedByServer.delete(oldest);
-  }
-};
-
 const plugin = {
   id: PLUGIN_ID,
   async setup(ctx: PluginContext): Promise<(() => void) | void> {
@@ -1020,20 +983,7 @@ const plugin = {
     let finding = false;
     let lock: Awaited<ReturnType<typeof acquireLock>> = null;
     let loop: BridgeLoop | null = null;
-    let observedServer: string | undefined;
-    let initialObservation: ObservedAzureQuota | undefined;
     const lifecycle = new AbortController();
-    if (typeof ctx.session?.hook === "function") {
-      try {
-        await observeAzure(ctx.session, (observed) => {
-          if (stopped) return;
-          if (observedServer) shareObservation(observedServer, observed);
-          else initialObservation = observed;
-        });
-      } catch {
-        // Earlier OpenCode V2 versions may not expose native response hooks.
-      }
-    }
     const find = async (): Promise<void> => {
       if (stopped || finding) return;
       finding = true;
@@ -1044,11 +994,6 @@ const plugin = {
         const discovery = await discover(serverId);
         if (stopped || discovery.kind !== "bound") return;
         serverId = discovery.descriptor.serverId;
-        observedServer = serverId;
-        if (initialObservation) {
-          shareObservation(serverId, initialObservation);
-          initialObservation = undefined;
-        }
         const acquired = await acquireLock(serverId);
         if (!acquired) return;
         if (stopped) {
@@ -1056,9 +1001,11 @@ const plugin = {
           return;
         }
         lock = acquired;
-        const bound = serverId;
-        const created = await createLoop({ ...ctx, options: { ...ctx.options, bridgeServerId: serverId } },
-          lock, () => observedByServer.get(bound)?.sample, { signal: lifecycle.signal });
+        const created = await createLoop(
+          { ...ctx, options: { ...ctx.options, bridgeServerId: serverId } },
+          lock,
+          { signal: lifecycle.signal },
+        );
         if (stopped) return;
         loop = created;
         loop.start();

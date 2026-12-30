@@ -335,7 +335,7 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 
 ## ADR-035: Separate Azure inference rate limits from allocation
 
-**Status:** Accepted (2026-12-30); verified by 309 Bun tests, 12 Chrome checks, independent correctness review with no findings, and a local OpenCode V2 smoke combining synthetic inference headers with a live signed-in, read-only ARM allocation read. Live user Azure inference headers, Windows Azure CLI execution and host-managed Azure option editing remain unverified.
+**Status:** Superseded by [ADR-037](#adr-037-use-azure-cost-and-budget-not-quota-or-rate-limits) (2026-12-30); preserved as history. At acceptance it was verified by 309 Bun tests, 12 Chrome checks, independent correctness review with no findings, and a local OpenCode V2 smoke combining synthetic inference headers with a live signed-in, read-only ARM allocation read.
 
 **Context:** A Foundry deployment can publish rate limits in ordinary inference responses. That key does not authorize the Azure Resource Manager (ARM) regional usage API. The regional endpoint requires an Azure management token and returns subscription allocation, including meters unrelated to any configured deployment.
 
@@ -347,7 +347,7 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 
 ## ADR-036: Resolve Azure allocation settings from environment and CLI default
 
-**Status:** Accepted (2026-12-30).
+**Status:** Superseded by [ADR-037](#adr-037-use-azure-cost-and-budget-not-quota-or-rate-limits) (2026-12-30); preserved as history.
 
 **Context:** Requiring all three allocation values in OpenCode plugin options duplicates values users already set for local Azure work. Region and meters still define an explicit opt-in scope, while the Azure CLI already records a signed-in default subscription on the OpenCode machine.
 
@@ -356,3 +356,16 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 **Alternatives rejected:** Reading OpenCode's stored Azure API keys or sending a key to Azure Resource Manager; invoking the CLI on every refresh (surprising account changes and repeated process cost); defaulting the subscription when the user has not supplied both region and meters (implicit opt-in); forwarding subscription IDs or CLI stderr over the bridge; requiring a permanently exported subscription when the user already selected an Azure CLI default.
 
 **Consequences:** Plugin options override environment per field, and environment variables must exist in the OpenCode/OpenChamber process when the plugin loads or reloads. Changing environment or the Azure CLI default takes effect on plugin reload or restart, not on a manual quota refresh. API-key inference remains independent of this management sign-in. Existing validation, scope invalidation, private fingerprinting, and durable epoch persistence remain unchanged.
+
+
+## ADR-037: Use Azure cost and budget, not quota or rate limits
+
+**Status:** Accepted (2026-12-30); supersedes [ADR-035](#adr-035-separate-azure-inference-rate-limits-from-allocation) and [ADR-036](#adr-036-resolve-azure-allocation-settings-from-environment-and-cli-default). Supersedes the Azure-specific scope of ADR-035/036 while preserving ADR-010/025's no-key-storage and no-provider-endpoint decisions.
+
+**Context:** OpenChamber Quotas shows model-provider spend and quota for users. Azure inference rate-limit headers and regional subscription allocation are not costs or budget status: rate headers are per-deployment observations, and regional allocated quota is unrelated to money spent. The user's Azure workflow already has a signed-in Azure CLI default subscription, a subscription monthly cost budget, and live actual costs from Cost Management. The user explicitly rejected the earlier Azure quota/rate-limit direction.
+
+**Decision:** Remove both Azure quota rows (passive inference rate-limit observation and regional allocation) and all `AZURE_QUOTA_*`/plugin-option inputs from behavior and UI. Provide one automatically enabled Azure Foundry cost/budget provider for the signed-in Azure CLI default subscription: resolve the default at plugin load/reload, list subscription budgets with the Consumption Budgets API, select the unique active unfiltered monthly cost budget as the cap and currency, and sum actual month-to-date cost from the Cost Management query API (Daily PreTaxCost by currency, never the budget's stale currentSpend). Publish one resetting monthly budget window with spend vs budget, reset, month duration and a static billing-delay note. Support budget/cost pagination with validated continuation links, currency matching, actionable zero/multiple/empty/error outcomes, safe bounded CLI execution (including Windows), HTTPS-only requests and sanitized diagnostics. Require **Cost Management Reader** (or broader **Reader**) at subscription scope; never modify roles. Keep subscription, budget, resource, credentials and raw payloads private; only normalized cost/budget values and note cross the bridge. Use bridge protocol v3 for the new seven-provider set while keeping descriptor v1/v2 and legacy v2 snapshot acceptance so older peers preserve the six original providers without displaying stale Azure quota rows; old cached Azure quota rows are dropped. Preserve opaque scope-epoch clearing so changing the CLI default subscription cannot show old cost data.
+
+**Alternatives rejected:** Keeping passive rate-limit headers (not cost/budget; not available to API-key or non-HTTP users); keeping regional allocation (different meaning from spend/budget; not user goal); requiring quota region/meter environment variables or custom config (zero-config default subscription and unique budget are sufficient; multiple budgets get actionable guidance rather than guessed selection); displaying the budget API's `currentSpend` (stale relative to Cost Management); accepting multiple currencies or budgets by mixing values; treating an inference API key as management credentials; polling Cost Management on every OpenCode inference; escalating breakage to older six-provider peers with a protocol change that old peers cannot parse.
+
+**Consequences:** Azure Foundry is polled like other providers and no longer hooks native inference responses or requires quota configuration. Subscription/budget changes take effect on plugin reload/restart, while routine five-minute refreshes reuse the captured subscription. Billing data is delayed by Azure and the UI states that budget remaining may be overstated. Zero or multiple eligible budgets, old/filtered budgets, empty months, currency mismatch and denied roles are actionable status. Protocol v3 plus legacy v2 acceptance preserves the six original providers during staggered upgrades; no old Azure quota row remains visible. ADR-035/036 remain in history only.

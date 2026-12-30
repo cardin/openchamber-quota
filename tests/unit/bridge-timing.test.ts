@@ -15,7 +15,7 @@ describe("bridge constants", () => {
     expect("pendingPollMs" in BridgeTiming).toBe(false);
   });
 
-  test("declares eight stable provider rows", () => {
+  test("declares seven current and legacy provider row sets", () => {
     expect(BRIDGE_PROVIDERS.map((row) => row.id)).toEqual([
       "openrouter",
       "opencode-go",
@@ -23,8 +23,7 @@ describe("bridge constants", () => {
       "openai",
       "tavily",
       "exa",
-      "azure",
-      "azure-allocation",
+      "azure-cost",
     ]);
     expect(BRIDGE_PROVIDERS.map((row) => row.connectionId)).toEqual([
       "bridge-openrouter",
@@ -33,8 +32,7 @@ describe("bridge constants", () => {
       "bridge-codex",
       "bridge-tavily",
       "bridge-exa",
-      "bridge-azure-foundry",
-      "bridge-azure-allocation",
+      "bridge-azure-cost",
     ]);
     expect(BRIDGE_PROVIDERS.find((row) => row.id === "openai")?.label).toBe("OpenAI");
     expect(bridgeMinimums()).toEqual({
@@ -44,8 +42,7 @@ describe("bridge constants", () => {
       openai: 300_000,
       tavily: 300_000,
       exa: 300_000,
-      azure: 300_000,
-      "azure-allocation": 300_000,
+      "azure-cost": 300_000,
     });
   });
 });

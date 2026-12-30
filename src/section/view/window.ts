@@ -1,5 +1,4 @@
 import type { Balance, Cap, DisplaySelection, ProviderSnapshot, QuotaWindow } from "../../core/types.ts";
-import { AZURE_OBSERVATION } from "../../core/bridge.ts";
 import {
   benchmarkPercent,
   capRemaining,
@@ -47,9 +46,6 @@ const windowIssue = (window: QuotaWindow, historical: boolean): string | undefin
   }
 };
 
-const unknownAzureReset = (providerId: string, window: QuotaWindow): boolean =>
-  providerId === AZURE_OBSERVATION.connectionId && !Number.isFinite(Date.parse(window.resetAt ?? ""));
-
 export const renderWindow = (
   window: QuotaWindow,
   selection: DisplaySelection,
@@ -58,8 +54,7 @@ export const renderWindow = (
   providerId = "",
   providerWindows: readonly QuotaWindow[] = [],
 ): string => {
-  const unknownReset = unknownAzureReset(providerId, window);
-  const issue = windowIssue(window, historical || unknownReset);
+  const issue = windowIssue(window, historical);
   if (issue) {
     return `<div class="quota-row quota-row-window quota-window-error" data-window="${escapeAttr(window.id)}">
       <span class="quota-label">${label(window.label)}</span>
@@ -74,8 +69,11 @@ export const renderWindow = (
   const percent = showUsed ? 100 - remaining : remaining;
   const rawLimit = window.limit;
   const rawUsed = window.used;
-  const rawValue =
-    rawLimit && rawUsed
+  const rawValue = rawLimit && rawUsed && /^[A-Z]{3}$/.test(rawLimit.unit)
+    ? rawLimit.unit === "USD"
+      ? `${formatAmount(showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value), "USD")} / ${formatAmount(rawLimit.value, "USD")}`
+      : `${(showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value)).toFixed(2)} / ${rawLimit.value.toFixed(2)} ${rawLimit.unit}`
+    : rawLimit && rawUsed
       ? `${showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value)} / ${rawLimit.value}${
           window.label.toLowerCase().includes(rawLimit.unit.toLowerCase())
             ? ""
@@ -83,7 +81,7 @@ export const renderWindow = (
         }`
       : `${percent.toFixed(0)}%`;
 
-  if (expired || historical || unknownReset) {
+  if (expired || historical) {
     const resetNote = expired ? "The reset time has passed." : "";
     return `
     <div class="quota-row quota-row-line quota-row-window quota-historical" data-window="${escapeAttr(window.id)}" data-historical="true">
@@ -92,9 +90,7 @@ export const renderWindow = (
         <span class="quota-fill" style="width:${percent.toFixed(2)}%"></span>
       </div>
       <span class="quota-value">${escapeHtml(rawValue)}</span>
-      <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${unknownReset
-        ? renderWarning(`window-${providerId}:${window.id}`, `${window.label} quota warning`, "Reset time unavailable.")
-        : expired ? "past" : ""}</span>
+      <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${expired ? "past" : ""}</span>
     </div>`;
   }
 
@@ -187,8 +183,7 @@ export const collapsedSummary = (
 
   if (!selectedBalance && !selectedCap) {
     const historical = hasStaleNotice(provider);
-    const usable = provider.windows.filter((window) =>
-      !windowIssue(window, historical || unknownAzureReset(provider.connectionId, window)));
+    const usable = provider.windows.filter((window) => !windowIssue(window, historical));
     mode = normalizeCollapsedMode(mode, usable);
     let chosen: QuotaWindow | undefined;
     if (mode === "earliest-reset") {
@@ -207,13 +202,7 @@ export const collapsedSummary = (
       chosen = usable.find((window) => collapsedItemMode("window", window.id) === mode);
     }
     chosen ??= usable[0];
-    if (chosen) {
-      const sampleAge = provider.kind === "azure-foundry" && provider.fetchedAt
-        ? `Last sampled ${formatAge(provider.fetchedAt, now)}.`
-        : "";
-      return collapsedWindowRow(chosen, selection, now,
-        historical || unknownAzureReset(provider.connectionId, chosen), provider.windows, sampleAge);
-    }
+    if (chosen) return collapsedWindowRow(chosen, selection, now, historical, provider.windows);
   }
 
   const cap = selectedCap ?? (selectedBalance ? undefined : provider.caps[0]);
@@ -262,12 +251,9 @@ export const renderProvider = (
   }
   if (collapsed && provider.state === "ok") {
     for (const window of provider.windows) {
-      const unknownReset = unknownAzureReset(provider.connectionId, window);
-      const issue = windowIssue(window, historical || unknownReset) ??
-        (unknownReset ? "Reset time unavailable." : undefined);
+      const issue = windowIssue(window, historical);
       if (issue) details.push(`${window.label}: ${issue}`);
     }
-    if (details.length && provider.kind === "azure-foundry" && sampleAge && !historical) details.push(sampleAge);
   }
   const warning = details.length
     ? renderWarning(`provider-${provider.connectionId}`, `${provider.label} quota warning`, details.join("\n"))
@@ -300,17 +286,21 @@ export const renderProvider = (
         .join("")}</div>`
     : "";
   const ageNotice = !historical && sampleAge &&
-    (provider.kind === "azure-foundry" ||
-      provider.windows.some((window) => !windowIssue(window, false) && isWindowExpired(window, now)))
+    provider.windows.some((window) => !windowIssue(window, false) && isWindowExpired(window, now))
     ? `<div class="quota-row quota-row-line quota-window-status" role="status">
         <span class="quota-status-text">${label(sampleAge)}</span>
       </div>`
     : "";
   const caps = provider.caps.map((cap) => renderCap(cap, selection.quotaDisplay)).join("");
   const balances = visibleBalances(provider.balances).map(renderBalance).join("");
+  const note = provider.note
+    ? `<div class="quota-row quota-row-line quota-window-status" role="status">
+        <span class="quota-status-text">${label(provider.note)}</span>
+      </div>`
+    : "";
   const empty =
-    !windows && !caps && !balances && !warning
+    !windows && !caps && !balances && !warning && !note
       ? `<div class="quota-empty">No quota windows reported.</div>`
       : "";
-  return open(`${windows}${caps}${balances}${ageNotice}${empty}`);
+  return open(`${windows}${caps}${balances}${note}${ageNotice}${empty}`);
 };

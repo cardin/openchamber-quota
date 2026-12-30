@@ -47,9 +47,6 @@ describe("provider coverage", () => {
     expect(contributes.opencodePlugin?.entry).toBe("src/opencode-plugin");
     expect(contributes.opencodePlugin?.options).toEqual([
       expect.objectContaining({ id: "bridgeServerId", type: "string", label: "Bridge server ID" }),
-      expect.objectContaining({ id: "azureQuotaSubscription", type: "string" }),
-      expect.objectContaining({ id: "azureQuotaRegion", type: "string" }),
-      expect.objectContaining({ id: "azureQuotaMeters", type: "string" }),
     ]);
     expect(contributes.quota).toBeUndefined();
     expect(contributes.service?.provides).toBeUndefined();

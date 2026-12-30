@@ -9,7 +9,7 @@ import { handleRequest } from "../../src/service/routes.ts";
 import type { RouteDeps, RouteRequest } from "../../src/service/routes.ts";
 import { bridgeProviderFixture, bridgeProviders, bridgeSnapshotFixture } from "../fixtures/bridge.ts";
 import { NOW } from "../fixtures/provider.ts";
-import { LEGACY_BRIDGE_PROVIDER_IDS } from "../../src/core/bridge.ts";
+import { BRIDGE_PROVIDER_IDS, LEGACY_BRIDGE_PROVIDER_IDS, LEGACY_PROTOCOL2_PROVIDER_IDS } from "../../src/core/bridge.ts";
 import type { Snapshot } from "../../src/core/types.ts";
 import { bridgeWaitingMessage } from "../../src/core/snapshot-merge.ts";
 
@@ -55,39 +55,63 @@ const setup = async () => {
 };
 
 describe("bridge service", () => {
-  test("old and new bridge versions accept only their exact provider set", async () => {
+  test("v1, legacy v2 and current v3 accept only their exact provider sets", async () => {
     const { deps, request, dir } = await setup();
     try {
-      const legacyState = await handleRequest(deps, request("GET", "/bridge/state", undefined, "bridge-token"));
-      expect(legacyState.body).toMatchObject({ version: 1, providers: [...LEGACY_BRIDGE_PROVIDER_IDS] });
-      expect(legacyState.body).not.toHaveProperty("allocationEpoch");
-      const currentState = await handleRequest(deps, request("GET", "/bridge/state?version=2", undefined, "bridge-token"));
-      expect(currentState.body).toMatchObject({ version: 2, allocationEpoch: null });
-      expect((await handleRequest(deps, request("GET", "/bridge/state?version=3", undefined, "bridge-token"))).status).toBe(400);
+      const v1 = await handleRequest(deps, request("GET", "/bridge/state", undefined, "bridge-token"));
+      expect(v1.body).toMatchObject({ version: 1, providers: [...LEGACY_BRIDGE_PROVIDER_IDS] });
+      expect(v1.body).not.toHaveProperty("allocationEpoch");
+      const v2 = await handleRequest(deps, request("GET", "/bridge/state?version=2", undefined, "bridge-token"));
+      expect(v2.body).toMatchObject({ version: 2, providers: [...LEGACY_PROTOCOL2_PROVIDER_IDS], allocationEpoch: null });
+      const v3 = await handleRequest(deps, request("GET", "/bridge/state?version=3", undefined, "bridge-token"));
+      expect(v3.body).toMatchObject({ version: 3, providers: [...BRIDGE_PROVIDER_IDS], allocationEpoch: null });
+      expect((await handleRequest(deps, request("GET", "/bridge/state?version=4", undefined, "bridge-token"))).status).toBe(400);
 
       const modern = bridgeSnapshotFixture(serverId);
-      const { allocationEpoch: _, ...common } = modern;
-      const legacy = { ...common, version: 1, providers: modern.providers.slice(0, 6) };
+      const legacySix = {
+        version: 1, serverId, requestId: null,
+        generatedAt: new Date(NOW).toISOString(),
+        providers: modern.providers.slice(0, 6),
+      };
+      const legacyV2 = {
+        version: 2, serverId, requestId: null, allocationEpoch: null,
+        generatedAt: new Date(NOW).toISOString(),
+        providers: [
+          ...modern.providers.slice(0, 6),
+          { connectionId: "bridge-azure-foundry", kind: "azure-foundry", label: "Azure Foundry · rate limits",
+            state: "unconfigured", windows: [], caps: [], balances: [], refreshing: false,
+            error: { code: "not_configured", message: "Sign in to Azure Foundry · rate limits in OpenCode, then refresh." } },
+          { connectionId: "bridge-azure-allocation", kind: "azure-allocation", label: "Azure Foundry · allocation",
+            state: "error", windows: [], caps: [], balances: [], refreshing: false,
+            error: { code: "auth", message: "Azure CLI sign-in expired." } },
+        ],
+      };
       const post = (body: unknown) => handleRequest(deps, request("POST", "/bridge/snapshot", body));
-      expect((await post({ ...legacy, providers: modern.providers })).status).toBe(400);
-      expect((await post({ ...modern, providers: legacy.providers })).status).toBe(400);
-      expect((await post({ ...legacy, providers: [...legacy.providers.slice(0, 5), modern.providers[6]] })).status).toBe(400);
-      expect((await post(modern)).status).toBe(200);
-      expect((await post(legacy)).status).toBe(200);
+      expect((await post({ ...legacySix, providers: modern.providers.slice(0, 6) })).status).toBe(200);
+      expect((await post({ ...legacyV2, providers: modern.providers })).status).toBe(400);
+      expect((await post({ ...modern, providers: legacySix.providers })).status).toBe(400);
+      expect((await post({ ...legacyV2, providers: legacyV2.providers.slice(0, 6) })).status).toBe(400);
+      expect((await post(legacyV2)).status).toBe(200);
       expect(deps.snapshot.getSnapshot().providers[0].state).toBe("ok");
+      expect(deps.snapshot.getSnapshot().providers).toHaveLength(7);
       expect(deps.snapshot.getSnapshot().providers[6].state).toBe("unconfigured");
-      expect(deps.snapshot.bridgeProviders()[6].windows).toHaveLength(1);
+      expect(JSON.stringify(deps.snapshot.getSnapshot())).not.toContain("azure-foundry");
+      expect(JSON.stringify(deps.snapshot.getSnapshot())).not.toContain("azure-allocation");
+      expect((await post(modern)).status).toBe(200);
+      expect(deps.snapshot.getSnapshot().providers[0].state).toBe("ok");
+      expect(deps.snapshot.getSnapshot().providers).toHaveLength(7);
+      expect(deps.snapshot.getSnapshot().providers[6].state).toBe("unconfigured");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  test("scope changes clear cached ARM data before fetch, without changing passive or other providers", async () => {
+  test("Azure cost scope changes clear cached cost data and stale publications", async () => {
     const { deps, request, dir, advance } = await setup();
     const epochA = "00000000-0000-4000-8000-000000000001";
     const epochB = "00000000-0000-4000-8000-000000000002";
     const setScope = (previous: string | null, epoch: string | null, token = "bridge-token") =>
-      handleRequest(deps, request("POST", "/bridge/allocation-scope", { previous, epoch }, token));
+      handleRequest(deps, request("POST", "/bridge/azure-scope", { previous, epoch }, token));
     const post = (epoch: string) =>
       handleRequest(deps, request("POST", "/bridge/snapshot", bridgeSnapshotFixture(serverId, null, bridgeProviders(), epoch)));
     const projected = () => deps.snapshot.getSnapshot().providers;
@@ -95,52 +119,56 @@ describe("bridge service", () => {
       expect((await setScope(null, epochA, "ui")).status).toBe(401);
       expect((await setScope(null, epochA)).status).toBe(200);
       expect((await post(epochA)).status).toBe(200);
-      expect(projected()[7].caps).toHaveLength(1);
+      expect(projected()[6].windows).toHaveLength(1);
+      expect(projected()[6].note).toContain("Azure cost data can lag");
 
       expect((await setScope(null, epochA)).status).toBe(200);
-      expect(projected()[7].caps).toHaveLength(1);
-      expect((await setScope(epochA, epochB)).status).toBe(200);
-      expect(projected()[7].caps).toEqual([]);
       expect(projected()[6].windows).toHaveLength(1);
+      expect((await setScope(epochA, epochB)).status).toBe(200);
+      expect(projected()[6].windows).toEqual([]);
       expect(projected()[0].windows).toHaveLength(1);
       expect((await setScope(null, epochA)).status).toBe(409);
       expect((await post(epochA)).status).toBe(409);
-      expect(projected()[7].caps).toEqual([]);
+      expect(projected()[6].windows).toEqual([]);
 
       const waiting = bridgeProviders();
-      waiting[7] = { ...bridgeProviderFixture(7, "error"),
+      waiting[6] = { ...bridgeProviderFixture(6, "error"),
         error: { code: "provider_error", message: bridgeWaitingMessage } };
       expect((await handleRequest(deps, request("POST", "/bridge/snapshot",
         bridgeSnapshotFixture(serverId, null, waiting, epochB)))).status).toBe(200);
-      expect(projected()[7].caps).toEqual([]);
+      expect(projected()[6].windows).toEqual([]);
       advance(1000);
       expect((await post(epochB)).status).toBe(200);
       const restored = new SnapshotService({ dataDir: dir, now: () => NOW + 1000 });
       await restored.loadCache();
       expect((await restored.bridgeState()).allocationEpoch).toBe(epochB);
-      expect(restored.getSnapshot().providers[7].caps).toHaveLength(1);
+      expect(restored.getSnapshot().providers[6].windows).toHaveLength(1);
       expect((await setScope(epochB, null)).status).toBe(200);
-      expect(projected()[7].caps).toEqual([]);
+      expect(projected()[6].windows).toEqual([]);
       expect(JSON.stringify(deps.snapshot.getSnapshot())).not.toContain(epochB);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  test("manual refresh never projects passive Azure as refreshing", async () => {
+  test("manual refresh marks the polled Azure cost row refreshing like other providers", async () => {
     const { deps, request, dir } = await setup();
+    const epoch = "00000000-0000-4000-8000-000000000001";
     try {
-      expect((await handleRequest(deps, request("POST", "/bridge/snapshot", bridgeSnapshotFixture(serverId)))).status).toBe(200);
+      expect((await handleRequest(deps, request("POST", "/bridge/azure-scope", { previous: null, epoch }, "bridge-token"))).status).toBe(200);
+      expect((await handleRequest(deps, request("POST", "/bridge/snapshot",
+        bridgeSnapshotFixture(serverId, null, bridgeProviders(), epoch)))).status).toBe(200);
       await handleRequest(deps, request("POST", "/refresh", {}));
       const ui = await handleRequest(deps, request("GET", "/snapshot"));
       const entries = (ui.body as Snapshot).providers;
       expect(entries[0].refreshing).toBe(true);
-      expect(entries[6]).toMatchObject({ kind: "azure-foundry", state: "ok", refreshing: false });
-      expect(deps.snapshot.bridgeProviders()[6].refreshing).toBe(false);
+      expect(entries[6]).toMatchObject({ kind: "azure-cost", state: "ok", refreshing: true });
+      expect(deps.snapshot.bridgeProviders()[6].refreshing).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
   test("two UI refreshes join one admitted request", async () => {
     const { deps, request, dir } = await setup();
     try {
@@ -338,10 +366,10 @@ describe("bridge service", () => {
     }
   });
 
-  test("declares all eight bridge entries and no /quota route exists", async () => {
+  test("declares seven current bridge entries and no /quota route exists", async () => {
     const { deps, request, dir } = await setup();
     try {
-      const state = await handleRequest(deps, request("GET", "/bridge/state?version=2", undefined, "bridge-token"));
+      const state = await handleRequest(deps, request("GET", "/bridge/state?version=3", undefined, "bridge-token"));
       expect((state.body as { providers: string[] }).providers).toEqual([
         "openrouter",
         "opencode-go",
@@ -349,8 +377,7 @@ describe("bridge service", () => {
         "openai",
         "tavily",
         "exa",
-        "azure",
-        "azure-allocation",
+        "azure-cost",
       ]);
       expect((await handleRequest(deps, request("GET", "/quota"))).status).toBe(404);
       expect((await handleRequest(deps, request("GET", "/bridge/quota", undefined, "bridge-token"))).status).toBe(404);

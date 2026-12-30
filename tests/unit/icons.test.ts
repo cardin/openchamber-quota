@@ -4,16 +4,14 @@ import { renderProviderStatus } from "../../src/section/view/providers.ts";
 import { bridgeProviderFixture } from "../fixtures/bridge.ts";
 
 describe("provider icons", () => {
-  test("Azure observation and allocation use a cloud icon in Quotas and settings", () => {
-    for (const kind of ["azure-foundry", "azure-allocation"] as const) {
-      expect(providerIcon(kind)).toContain('class="quota-cloud-mark"');
-      expect(providerIcon(kind)).not.toBe(providerIcon("tavily"));
-    }
+  test("Azure cost uses a cloud icon in Quotas and settings", () => {
+    expect(providerIcon("azure-cost")).toContain('class="quota-cloud-mark"');
+    expect(providerIcon("azure-cost")).not.toBe(providerIcon("tavily"));
     const settings = renderProviderStatus({
       version: 1, generatedAt: new Date(0).toISOString(),
-      providers: [bridgeProviderFixture(6), bridgeProviderFixture(7)],
+      providers: [bridgeProviderFixture(6)],
     });
-    expect(settings.match(/quota-cloud-mark/g)).toHaveLength(2);
+    expect(settings.match(/quota-cloud-mark/g)).toHaveLength(1);
     expect(settings).not.toContain("quota-tavily-mark");
   });
   test("Exa uses the four foreground facets without the enclosing shape", () => {

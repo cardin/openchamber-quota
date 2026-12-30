@@ -1,5 +1,5 @@
 import {
-  AZURE_ALLOCATION, POLLED_PROVIDER_IDS, EVENT_MIN_INTERVAL_MS, RETRY_WAIT_MAX_MS, backoffMs,
+  AZURE_COST, POLLED_PROVIDER_IDS, EVENT_MIN_INTERVAL_MS, RETRY_WAIT_MAX_MS, backoffMs,
 } from "../core/bridge.ts";
 import type { BridgeProviderId, ProviderSnapshot } from "../core/types.ts";
 
@@ -118,7 +118,7 @@ export class PluginScheduler {
   }
 
   allocationScopeChanged(): void {
-    const id = AZURE_ALLOCATION.id;
+    const id = AZURE_COST.id;
     const state = this.schedule(id);
     this.results.delete(id);
     state.failures = 0;

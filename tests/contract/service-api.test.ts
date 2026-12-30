@@ -45,9 +45,9 @@ const deps = async (): Promise<{
       return { requestId: "refresh-test", deadlineAt: NOW + 12_000 };
     },
     bridgeState: async () => ({
-      version: 1 as const,
+      version: 3 as const,
       serverId: "a".repeat(64),
-      providers: ["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa", "azure", "azure-allocation"] as const,
+      providers: ["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa", "azure-cost"] as const,
       refreshRequested: false,
       requestId: null,
       deadlineAt: null,
@@ -58,9 +58,9 @@ const deps = async (): Promise<{
         openai: 300_000,
         tavily: 300_000,
         exa: 300_000,
-        azure: 300_000,
-        "azure-allocation": 300_000,
+        "azure-cost": 300_000,
       },
+      allocationEpoch: null,
       serverTime: NOW,
     }),
     acceptBridgeInput: async () => ({ ok: true as const, requestId: null }),

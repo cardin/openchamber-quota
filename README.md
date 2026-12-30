@@ -50,24 +50,15 @@ If Quotas keeps reporting that the OpenCode plugin is unavailable, check that th
 
 ### Azure Foundry
 
-Azure Foundry has two independent readings:
+Azure Foundry shows **month-to-date actual cost against your subscription's monthly cost budget**. With Azure CLI signed in, Quotas discovers the current default subscription automatically; no plugin options or environment variables are required.
 
-- **Rate limits:** Use the `azure` provider in [OpenCode](https://opencode.ai/docs/providers/#azure) with an API key or Entra sign-in. A normal inference request that returns Azure rate-limit headers updates the row; Quotas never sends a probe or extra inference. Custom endpoints and WebSocket traffic are not observed, and an unknown reset is shown as historical.
-- **Regional allocation:** Opt in with `AZURE_QUOTA_REGION` and `AZURE_QUOTA_METERS` in the OpenCode/OpenChamber process environment or the plugin settings. Set `AZURE_QUOTA_SUBSCRIPTION` to choose a subscription; if omitted while region and meters are present, the signed-in `az` default is captured when the plugin loads or reloads. Manual refresh does not recapture it. Nonblank plugin options override the environment per field; all fields blank disables allocation with no Azure CLI calls.
+- Cost comes from Azure Cost Management, not the budget's delayed `currentSpend`. The unique unfiltered monthly cost budget at subscription scope supplies the cap and currency.
+- The row shows spend vs budget, budget remaining, the monthly reset, and a reminder that Azure billing data can lag. Zero or multiple unfiltered monthly cost budgets are reported as actionable setup messages instead of guessed values.
+- Install Azure CLI on the OpenCode machine, run `az login`, and select the intended subscription/tenant. Reload the plugin or restart OpenCode after changing the CLI default; refreshing Quotas does not recapture it.
+- Grant **Cost Management Reader** at subscription scope (broader **Reader** also works). No role changes are made. An inference API key cannot read cost or budget.
+- Azure inference rate limits and regional quota allocation are not displayed.
 
-**Allocation setup**
-- Install Azure CLI on the OpenCode machine and run `az login`. An inference API key cannot read allocation and does not replace this sign-in.
-- Use **Cognitive Services Usages Reader** at subscription scope (subscription **Reader** also works). Resource or resource-group roles alone are insufficient.
-- `AZURE_QUOTA_METERS` accepts 1–8 comma-separated model/SKU names, for example `OpenAI.GlobalStandard.gpt-4o`. Quotas shows the current scope's allocation in Azure quota units with no reset. The subscription ID stays private and is never sent to the service.
-
-To discover meter names, set `AZURE_QUOTA_SUBSCRIPTION` and `AZURE_QUOTA_REGION` in your shell, then run this read (it also verifies effective permission):
-
-```bash
-az rest --method get --url "https://management.azure.com/subscriptions/$AZURE_QUOTA_SUBSCRIPTION/providers/Microsoft.CognitiveServices/locations/$AZURE_QUOTA_REGION/usages?api-version=2025-06-01" \
-  --query 'value[?limit > `0`].name.value' --output tsv --only-show-errors
-```
-
-After changing settings or signing in, refresh Quotas; if a CLI-default subscription was missing or invalid, reload the plugin or restart OpenCode. Full precedence, error and scope rules: [interfaces](docs/INTERFACES.md#azure-options-and-quota-readings) and [ADR-036](docs/ADR.md#adr-036-resolve-azure-allocation-settings-from-environment-and-cli-default).
+The plugin keeps subscription, budget and resource identifiers private and never sends them to the OpenChamber service. See [interfaces](docs/INTERFACES.md#azure-cost-and-budget) and [ADR-037](docs/ADR.md#adr-037-use-azure-cost-and-budget-not-quota-or-rate-limits) for API, scope and compatibility details.
 
 ## Make it yours
 

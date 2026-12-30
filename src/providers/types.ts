@@ -20,6 +20,7 @@ export type AdapterResult = {
   windows: QuotaWindow[];
   caps: Cap[];
   balances: Balance[];
+  note?: string;
 };
 
 export type Adapter = {

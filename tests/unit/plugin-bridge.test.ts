@@ -5,7 +5,7 @@ import type { CredentialOutcome } from "../../src/opencode-plugin/credentials.ts
 import { PluginScheduler } from "../../src/opencode-plugin/scheduler.ts";
 import { BridgeService } from "../../src/service/bridge.ts";
 import {
-  AZURE_ALLOCATION, AZURE_OBSERVATION, BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, LEGACY_BRIDGE_PROVIDER_IDS,
+  AZURE_COST, BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, LEGACY_BRIDGE_PROVIDER_IDS,
   bridgeMinimums, bridgeRowsForIntegration,
 } from "../../src/core/bridge.ts";
 import type { BridgeDescriptor, BridgeState, ProviderSnapshot } from "../../src/core/types.ts";
@@ -20,17 +20,18 @@ const descriptor: BridgeDescriptor = {
   token: "f".repeat(64),
   providers: [...LEGACY_BRIDGE_PROVIDER_IDS],
   protocol: 2,
+  protocols: [1, 2, 3],
   createdAt: new Date(NOW).toISOString(),
 };
 
 const state = (requestId: string | null = null): BridgeState => ({
-  version: 2,
+  version: 3,
   serverId,
   providers: [...BRIDGE_PROVIDER_IDS],
   refreshRequested: requestId !== null,
   requestId,
   deadlineAt: requestId ? NOW + 12_000 : null,
-  providerMinimums: bridgeMinimums(),
+  providerMinimums: bridgeMinimums(3),
   allocationEpoch: null,
   serverTime: NOW,
 });
@@ -97,7 +98,6 @@ const setup = (
   let discoverCalls = 0;
   let credentialCalls = 0;
   let missing = false;
-  let observation: ProviderSnapshot | undefined;
   const scheduler = new PluginScheduler();
   const loop = new BridgeLoop({
     now: () => now,
@@ -119,7 +119,6 @@ const setup = (
       credentialCalls += 1;
       return lookup(id);
     },
-    azureObservation: () => observation,
     transport: async (url) => {
       fetches.push(url);
       if (gate) await gate;
@@ -152,25 +151,22 @@ const setup = (
     setGate: (next: Promise<void> | null) => {
       gate = next;
     },
-    setObservation: (next: ProviderSnapshot) => {
-      observation = next;
-    },
   };
 };
 
 describe("plugin bridge loop", () => {
   test("the new plugin uses the old six-provider state without starting Azure work", async () => {
-    const legacyDescriptor = { ...descriptor, protocol: undefined };
+    const legacyDescriptor = { ...descriptor, protocol: undefined, protocols: undefined };
     const { allocationEpoch: _, ...common } = state();
     const legacyState: BridgeState = {
       ...common, version: 1, providers: [...LEGACY_BRIDGE_PROVIDER_IDS], providerMinimums: bridgeMinimums(1),
     };
     const register = jest.fn(async () => true);
-    const allocation = jest.fn(async () => bridgeProviderFixture(7));
+    const cost = jest.fn(async () => bridgeProviderFixture(6));
     const { loop, credentialCount } = setup(undefined, undefined, {
       discover: async () => ({ kind: "bound", descriptor: legacyDescriptor, state: legacyState }),
-      registerAllocation: register,
-      azureAllocation: allocation,
+      registerAzureScope: register,
+      azureCost: cost,
       post: async (_descriptor, snapshot) => {
         expect(snapshot.version).toBe(1);
         expect(snapshot.providers).toHaveLength(6);
@@ -184,7 +180,7 @@ describe("plugin bridge loop", () => {
       expect(result?.providers).toHaveLength(6);
       expect(credentialCount()).toBe(6);
       expect(register).not.toHaveBeenCalled();
-      expect(allocation).not.toHaveBeenCalled();
+      expect(cost).not.toHaveBeenCalled();
     } finally {
       loop.stop();
     }
@@ -192,16 +188,16 @@ describe("plugin bridge loop", () => {
 
   test("a changed scope clears the old service scope, saves the new epoch before registration", async () => {
     const oldEpoch = "00000000-0000-4000-8000-000000000001";
-    const allocate = jest.fn(async () => bridgeProviderFixture(7));
+    const allocate = jest.fn(async () => bridgeProviderFixture(6));
     let serviceEpoch: string | null = oldEpoch;
     const actions: string[] = [];
     const { loop, advance } = setup(undefined, undefined, {
-      allocationFingerprint: "new-local-scope",
+      azureCostFingerprint: "new-local-scope",
       discover: async () => ({ kind: "bound", descriptor, state: { ...state(), allocationEpoch: serviceEpoch } }),
       loadSchedules: async () => ({
         version: 1,
         allocation: { fingerprint: "old-local-scope", epoch: oldEpoch },
-        providers: { "azure-allocation": {
+        providers: { "azure-cost": {
           lastAttemptAt: NOW - 1000, nextAllowedAt: NOW + 900_000, failures: 4, retryAt: null,
         } },
       }),
@@ -211,13 +207,13 @@ describe("plugin bridge loop", () => {
         expect(scheduled.allocation?.epoch).not.toBe(oldEpoch);
         actions.push("saved");
       },
-      registerAllocation: async (_descriptor, previous, epoch) => {
+      registerAzureScope: async (_descriptor, previous, epoch) => {
         expect(previous).toBe(serviceEpoch);
         serviceEpoch = epoch;
         actions.push(epoch === null ? "cleared" : "scope");
         return true;
       },
-      azureAllocation: allocate,
+      azureCost: allocate,
       post: async (_descriptor, result) => {
         expect(result.allocationEpoch).not.toBe(oldEpoch);
         expect(result.allocationEpoch).toBe(serviceEpoch);
@@ -250,18 +246,18 @@ describe("plugin bridge loop", () => {
     let allocationSaveAttempts = 0;
     const registrations: Array<[string | null, string | null]> = [];
     const snapshots: Array<string | null> = [];
-    const allocate = jest.fn(async () => bridgeProviderFixture(7));
+    const allocate = jest.fn(async () => bridgeProviderFixture(6));
     const warnings: unknown[][] = [];
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => { warnings.push(args); };
     const deps = () => ({
-      allocationFingerprint: fingerprint,
+      azureCostFingerprint: fingerprint,
       discover: async () => ({
         kind: "bound" as const, descriptor, state: { ...state(), allocationEpoch: serviceEpoch },
       }),
       loadSchedules: async () => ({
         version: 1 as const,
-        providers: { "azure-allocation": {
+        providers: { "azure-cost": {
           lastAttemptAt: NOW - 1000, nextAllowedAt: NOW + 300_000, failures: 1, retryAt: null,
         } },
         ...(persisted ? { allocation: { ...persisted } } : {}),
@@ -274,13 +270,13 @@ describe("plugin bridge loop", () => {
           persisted = scheduled.allocation ? { ...scheduled.allocation } : undefined;
         }
       },
-      registerAllocation: async (_descriptor: typeof descriptor, previous: string | null, epoch: string | null) => {
+      registerAzureScope: async (_descriptor: typeof descriptor, previous: string | null, epoch: string | null) => {
         expect(previous).toBe(serviceEpoch);
         registrations.push([previous, epoch]);
         serviceEpoch = epoch;
         return true;
       },
-      azureAllocation: allocate,
+      azureCost: allocate,
       post: async (_descriptor: typeof descriptor, snapshot: { allocationEpoch?: string | null }) => {
         snapshots.push(snapshot.allocationEpoch ?? null);
         return "accepted" as const;
@@ -342,26 +338,26 @@ describe("plugin bridge loop", () => {
 
   test("a restart with unlinked timing metadata resets allocation failure backoff to the floor", async () => {
     const oldEpoch = "00000000-0000-4000-8000-000000000001";
-    const allocate = jest.fn(async () => bridgeProviderFixture(7));
+    const allocate = jest.fn(async () => bridgeProviderFixture(6));
     const register = jest.fn(async () => true);
     const { loop, scheduler, advance } = setup(undefined, undefined, {
-      allocationFingerprint: "stable-persisted-scope",
+      azureCostFingerprint: "stable-persisted-scope",
       discover: async () => ({ kind: "bound", descriptor, state: { ...state(), allocationEpoch: oldEpoch } }),
       loadSchedules: async () => ({
         version: 1,
         allocation: { fingerprint: "stable-persisted-scope", epoch: oldEpoch },
         allocationRecovery: true,
-        providers: { "azure-allocation": {
+        providers: { "azure-cost": {
           lastAttemptAt: NOW - 1_000, nextAllowedAt: NOW + 900_000, failures: 5, retryAt: null,
         } },
       }),
-      registerAllocation: register,
-      azureAllocation: allocate,
+      registerAzureScope: register,
+      azureCost: allocate,
     });
     try {
       await loop.tick();
       expect(register).not.toHaveBeenCalled();
-      expect(scheduler.exportState().providers["azure-allocation"]).toMatchObject({
+      expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
         failures: 0,
         nextAllowedAt: NOW - 1_000 + 30_000,
         retryAt: null,
@@ -379,26 +375,26 @@ describe("plugin bridge loop", () => {
   test("a changed valid scope still honors inherited Retry-After in background and manual cycles", async () => {
     const oldEpoch = "00000000-0000-4000-8000-000000000001";
     const retryAt = NOW + 60 * 60_000;
-    const allocation = jest.fn(async () => bridgeProviderFixture(7));
+    const allocation = jest.fn(async () => bridgeProviderFixture(6));
     const { loop, advance, scheduler } = setup(undefined, undefined, {
-      allocationFingerprint: "new-valid-scope",
+      azureCostFingerprint: "new-valid-scope",
       discover: async () => ({ kind: "bound", descriptor, state: { ...state(), allocationEpoch: oldEpoch } }),
       loadSchedules: async () => ({
         version: 1,
         allocation: { fingerprint: "old-valid-scope", epoch: oldEpoch },
-        providers: { "azure-allocation": {
+        providers: { "azure-cost": {
           lastAttemptAt: NOW - 30_000, nextAllowedAt: retryAt, failures: 1, retryAt,
         } },
       }),
-      registerAllocation: async () => true,
-      azureAllocation: allocation,
+      registerAzureScope: async () => true,
+      azureCost: allocation,
     });
     try {
       await loop.tick();
-      expect((await loop.trigger(null))?.waiting).toContain(AZURE_ALLOCATION.id);
-      expect((await loop.trigger("manual", descriptor, state("manual")))?.waiting).toContain(AZURE_ALLOCATION.id);
+      expect((await loop.trigger(null))?.waiting).toContain(AZURE_COST.id);
+      expect((await loop.trigger("manual", descriptor, state("manual")))?.waiting).toContain(AZURE_COST.id);
       expect(allocation).not.toHaveBeenCalled();
-      expect(scheduler.exportState().providers["azure-allocation"]?.retryAt).toBe(retryAt);
+      expect(scheduler.exportState().providers["azure-cost"]?.retryAt).toBe(retryAt);
       advance(60 * 60_000);
       await loop.trigger(null);
       expect(allocation).toHaveBeenCalledTimes(1);
@@ -423,7 +419,7 @@ describe("plugin bridge loop", () => {
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => { warnings.push(args); };
     const {
-      loop, advance, setState, setObservation,
+      loop, advance, setState,
     } = setup(undefined, async () => {
       if (rejectLock) {
         rejectedLockReads++;
@@ -454,16 +450,7 @@ describe("plugin bridge loop", () => {
         await new Promise((resolve) => setTimeout(resolve, 1));
       }
       expect(queue).toHaveLength(1);
-      const base = bridgeProviderFixture(6);
-      const observation = {
-        ...base,
-        fetchedAt: new Date(NOW + 2_000).toISOString(),
-        windows: [{ ...base.windows[0], id: "requests", label: "Requests" }],
-      };
-      setObservation(observation);
-      let passiveSettled = false;
-      const passiveStarted = loop.trigger(null, descriptor, state());
-      passiveStarted.then(() => { passiveSettled = true; });
+      const autonomous = loop.trigger(null, descriptor, state());
       for (let attempt = 0; attempt < 50 && queue.length < 2; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1));
       }
@@ -471,12 +458,8 @@ describe("plugin bridge loop", () => {
       expect(postCalls).toHaveLength(1);
       rejectLock = true;
       releaseFirstPost.resolve();
-
-      // Persistent lock failure preserves both queued jobs and their order.
-      // Retries happen once per poll interval, not in a rejection microtask loop.
       await new Promise((resolve) => setTimeout(resolve, 95));
       expect(queue).toHaveLength(2);
-      expect(passiveSettled).toBe(false);
       expect(postCalls).toHaveLength(1);
       expect(rejectedLockReads).toBeGreaterThanOrEqual(2);
       expect(rejectedLockReads).toBeLessThan(8);
@@ -485,14 +468,12 @@ describe("plugin bridge loop", () => {
       expect(String(warnings[0]?.[0])).toContain("(EIO)");
       expect(warnings[0]?.[0]).not.toContain("cannot read lock");
 
-      // Recovery drains the preserved jobs once in the original order. The
-      // passive job retains the observation captured while lock reads failed.
       rejectLock = false;
-      await passiveStarted;
+      await autonomous;
       expect(queue).toHaveLength(0);
       expect(postCalls.map((post) => post.requestId)).toEqual([null, "req-lock", null]);
-      expect(postCalls[1].providers[6]).toBeDefined();
-      expect(postCalls[2].providers[6]).toEqual(observation);
+      expect(postCalls[1].providers).toHaveLength(7);
+      expect(postCalls[2].providers).toHaveLength(7);
       expect(unhandled).toEqual([]);
     } finally {
       rejectLock = false;
@@ -542,10 +523,10 @@ describe("plugin bridge loop", () => {
       advance(10_000);
       jest.advanceTimersByTime(10_000);
       const result = await first;
-      expect(result?.providers).toHaveLength(8);
+      expect(result?.providers).toHaveLength(7);
       expect(result?.providers.filter((entry) => entry.error?.code === "timeout")).toHaveLength(6);
       const second = await loop.trigger("second", descriptor, state("second"));
-      expect(second?.providers).toHaveLength(8);
+      expect(second?.providers).toHaveLength(7);
       expect(posts.map((post) => post.requestId)).toEqual(["first", "second"]);
     } finally {
       loop.stop();
@@ -583,7 +564,7 @@ describe("plugin bridge loop", () => {
   test("a manual request covers all providers, without probing Azure or including secrets", async () => {
     const { loop, posts, fetches } = setup();
     const result = await loop.trigger("req-1", descriptor, state("req-1"));
-    expect(result?.providers).toHaveLength(8);
+    expect(result?.providers).toHaveLength(7);
     expect(result?.fetched).toHaveLength(6);
     expect(posts).toHaveLength(1);
     expect(posts[0].requestId).toBe("req-1");
@@ -593,8 +574,7 @@ describe("plugin bridge loop", () => {
     expect(text).not.toContain("Bearer");
     expect(text).not.toContain('"key"');
     expect(result?.providers.filter((provider) => provider.state === "ok")).toHaveLength(6);
-    expect(result?.providers.find((provider) => provider.kind === AZURE_ALLOCATION.kind)?.state).toBe("unconfigured");
-    expect(result?.providers.find((provider) => provider.kind === AZURE_OBSERVATION.kind)?.windows).toEqual([]);
+    expect(result?.providers.find((provider) => provider.kind === AZURE_COST.kind)?.state).toBe("unconfigured");
   });
 
   test("a second trigger inside the minimum acknowledges with cached entries", async () => {
@@ -607,113 +587,11 @@ describe("plugin bridge loop", () => {
     expect(credentialCount()).toBe(6);
     expect(posts).toHaveLength(2);
     expect(posts[1].requestId).toBe("req-2");
-    expect(posts[1].providers).toHaveLength(8);
+    expect(posts[1].providers).toHaveLength(7);
     const first = posts[0].providers[0] as { fetchedAt?: string };
     const second = posts[1].providers[0] as { fetchedAt?: string };
     expect(second.fetchedAt).toBe(first.fetchedAt);
   });
-
-  test("a passive update publishes a complete result without refetching other providers", async () => {
-    const { loop, posts, advance, setObservation, credentialCount } = setup();
-    try {
-      await loop.tick();
-      await loop.trigger(null);
-      const first = bridgeProviderFixture(6);
-      const second = {
-        ...first, fetchedAt: new Date(NOW + 500).toISOString(),
-        windows: [{ ...first.windows[0], id: "requests", label: "Requests" }],
-      };
-      const before = posts.length;
-      setObservation(first);
-      setObservation(second);
-      advance(1000);
-      await loop.tick();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(credentialCount()).toBe(6);
-      expect(posts).toHaveLength(before + 1);
-      expect(posts.at(-1)?.providers).toContainEqual(second);
-      expect(posts.at(-1)?.providers).not.toContainEqual(first);
-      advance(1000);
-      await loop.tick();
-      expect(posts).toHaveLength(before + 1);
-    } finally {
-      loop.stop();
-    }
-  });
-
-  test.each(["discovery", "scheduled", "failed manual POST"] as const)(
-    "serializes a pending manual POST with %s and promptly publishes the passive observation",
-    async (scenario) => {
-      let now = NOW;
-      const bridge = new BridgeService({ serverId, now: () => now });
-      const { requestId } = bridge.admit();
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const acknowledged = Promise.withResolvers<void>();
-      const passive = Promise.withResolvers<void>();
-      const order: Array<string | null> = [];
-      const observation = { ...bridgeProviderFixture(6), fetchedAt: new Date(NOW + 1000).toISOString() };
-      const { loop, setObservation, credentialCount } = setup(undefined, undefined, {
-        now: () => now,
-        discover: async () => ({ kind: "bound", descriptor, state: bridge.state() }),
-        post: async (_descriptor, snapshot) => {
-          order.push(snapshot.requestId);
-          if (snapshot.requestId && order.length === 1) {
-            started.resolve();
-            await release.promise;
-            if (scenario === "failed manual POST") return "failed";
-          }
-          const result = bridge.accept(snapshot);
-          if (!result.ok) throw new Error(result.message);
-          if (snapshot.requestId) {
-            if (scenario === "failed manual POST") expect(snapshot.providers).toContainEqual(observation);
-            acknowledged.resolve();
-          } else {
-            expect(snapshot.providers).toContainEqual(observation);
-            passive.resolve();
-          }
-          return "accepted";
-        },
-      });
-      try {
-        await loop.tick();
-        await started.promise;
-        now += 1000;
-        setObservation(observation);
-        await loop.tick();
-        const scheduled = scenario === "scheduled" ? loop.trigger(null) : undefined;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(order).toEqual([requestId]);
-        expect(bridge.pending()).toBe(true);
-        release.resolve();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        if (scenario === "failed manual POST") {
-          expect(bridge.pending()).toBe(true);
-          now += 1000;
-          await loop.tick();
-        }
-        await acknowledged.promise;
-        expect(bridge.pending()).toBe(false);
-        await scheduled;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        now += 1000;
-        await loop.tick();
-        if (scenario === "failed manual POST") {
-          // The retried acknowledgement already included the observation.
-          await new Promise((resolve) => setTimeout(resolve, 0));
-          expect(order).toEqual([requestId, requestId]);
-        } else {
-          await passive.promise;
-          expect(order).toEqual([requestId, null]);
-        }
-        expect(credentialCount()).toBe(6);
-      } finally {
-        release.resolve();
-        loop.stop();
-      }
-    },
-    2000,
-  );
 
   test("a timer and a manual trigger share one provider cycle and one acknowledgement", async () => {
     const { loop, posts, fetches } = setup();

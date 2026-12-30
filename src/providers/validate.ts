@@ -54,7 +54,8 @@ export const assertAdapterResult = (result: AdapterResult): void => {
     !Array.isArray(result.balances) ||
     !result.windows.every(window) ||
     !result.caps.every(cap) ||
-    !result.balances.every(balance)
+    !result.balances.every(balance) ||
+    (result.note !== undefined && !text(result.note, 200))
   ) {
     throw new HttpError("bad_response", "The provider returned invalid quota data.");
   }

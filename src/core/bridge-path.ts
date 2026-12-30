@@ -50,6 +50,12 @@ export const isBridgeDescriptor = (value: unknown): value is BridgeDescriptor =>
   }
   if (!hasBridgeProviderSet(entry.providers, 1)) return false;
   if (entry.protocol !== undefined && entry.protocol !== 2) return false;
+  if (entry.protocols !== undefined) {
+    const protocols = entry.protocols;
+    if (!Array.isArray(protocols) || protocols.length === 0 ||
+        new Set(protocols).size !== protocols.length ||
+        protocols.some((protocol) => protocol !== 1 && protocol !== 2 && protocol !== 3)) return false;
+  }
   return typeof entry.createdAt === "string" && Number.isFinite(Date.parse(entry.createdAt));
 };
 

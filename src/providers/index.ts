@@ -14,4 +14,4 @@ export const ADAPTERS = {
   "opencode-zen": openCodeZenAdapter,
   openrouter: openRouterAdapter,
   tavily: tavilyAdapter,
-} satisfies Record<Exclude<ProviderKind, "azure-foundry" | "azure-allocation">, Adapter>;
+} satisfies Record<Exclude<ProviderKind, "azure-cost">, Adapter>;
