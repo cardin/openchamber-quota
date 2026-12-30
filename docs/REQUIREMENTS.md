@@ -14,7 +14,7 @@ Azure Foundry's monthly cost budget is a resetting window: month-to-date actual 
 
 Default to showing quota remaining. Users can choose to show quota used instead in Quota settings.
 
-Freshness is provider-aware: OpenCode providers become stale after ten minutes, while Azure Foundry cost remains fresh through its four-hour scheduled interval plus one hour of grace (five hours). After the applicable threshold, or when the OpenCode plugin is unavailable or a pending refresh expires, keep the last sampled bar/value with its age and an out-of-date notice, even after the old reset time. Do not recalculate an even-use estimate, invent a new reset, or claim that refreshing is running when it is not; stale Azure rows must not show a live reset countdown or benchmark.
+Freshness is provider-aware: OpenCode providers become stale after ten minutes, while Azure Foundry cost remains fresh through its four-hour scheduled interval plus one hour of grace (five hours). After the applicable threshold, or when the OpenCode plugin is unavailable or a pending refresh expires, keep the last sampled bar/value with its age and an out-of-date notice, even after the old reset time. A stale/historical resetting window whose known reset is still in the future keeps showing that reset countdown or absolute date/time in the reset field, with tooltip and accessible description marking it as the last known reset so it does not imply fresh headroom. Do not recalculate or show an even-use estimate/benchmark, invent a reset, or claim that refreshing is running when it is not. Expired resets keep showing `past`, unknown reset times stay unset, and the bar/accessible label includes the reset context even while historical.
 
 
 ## REQ 2

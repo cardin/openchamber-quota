@@ -111,6 +111,28 @@ const windowIssue = (window: QuotaWindow, historical: boolean): string | undefin
   }
 };
 
+const resetText = (
+  window: QuotaWindow,
+  resetAt: string | undefined,
+  selection: DisplaySelection,
+  now: number,
+  historical: boolean,
+): { short: string; full: string; description: string } | undefined => {
+  if (!resetAt || !Number.isFinite(Date.parse(resetAt))) return undefined;
+  const short = formatResetShort(resetAt, selection.resetTime, now);
+  const full = formatReset(resetAt, selection.resetTime, now);
+  const description = historical
+    ? selection.resetTime === "absolute"
+      ? `Last known reset on ${full}`
+      : `Last known reset ${full}`
+    : window.id === "monthly-budget"
+      ? selection.resetTime === "absolute"
+        ? `Budget resets on ${full}`
+        : `Budget resets ${full}`
+      : `resets ${full}`;
+  return { short, full, description };
+};
+
 export const renderWindow = (
   window: QuotaWindow,
   selection: DisplaySelection,
@@ -142,27 +164,30 @@ export const renderWindow = (
 
   if (expired || historical) {
     const resetNote = expired ? "The reset time has passed." : "";
+    const historicalReset = expired ? undefined : resetText(window, resetAt, selection, now, true);
+    const resetDescription = expired
+      ? resetNote
+      : historicalReset?.description ?? "";
+    const visibleReset = expired ? "past" : historicalReset?.short ?? "";
+    const barLabel = `${windowLabel} last sampled ${percent.toFixed(0)}% ${mode}${
+      resetDescription ? `. ${resetDescription}` : ""
+    }`;
     return `
     <div class="quota-row quota-row-line quota-row-window quota-historical" data-window="${escapeAttr(window.id)}" data-historical="true">
       <span class="quota-label">${label(windowLabel)}</span>
-      <div class="quota-bar" role="img" aria-label="${escapeAttr(windowLabel)} last sampled ${escapeAttr(percent.toFixed(0))}% ${mode}${expired ? `. ${resetNote}` : ""}">
+      <div class="quota-bar" role="img" aria-label="${escapeAttr(barLabel)}">
         <span class="quota-fill" style="width:${percent.toFixed(2)}%"></span>
       </div>
       ${valueMarkup}
-      <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${expired ? "past" : ""}</span>
+      <span class="quota-reset"${resetDescription ? ` title="${escapeAttr(resetDescription)}"` : ""}>${escapeHtml(visibleReset)}</span>
     </div>`;
   }
 
   const benchmark = benchmarkPercent(window, now);
   const state = barState(remaining, benchmark, selection.cutoffPercent);
   const displayBenchmark = showUsed && benchmark !== null ? 100 - benchmark : benchmark;
-  const shortReset = formatResetShort(resetAt!, selection.resetTime, now);
-  const fullReset = formatReset(resetAt!, selection.resetTime, now);
-  const resetDescription = window.id === "monthly-budget"
-    ? selection.resetTime === "absolute"
-      ? `Budget resets on ${fullReset}`
-      : `Budget resets ${fullReset}`
-    : `resets ${fullReset}`;
+  const liveReset = resetText(window, resetAt, selection, now, false)!;
+  const resetDescription = liveReset.description;
   const barLabel = `${windowLabel} ${percent.toFixed(0)}% ${mode}${
     amount ? `, ${amount.description}` : ""
   }, ${resetDescription}`;
@@ -178,7 +203,7 @@ export const renderWindow = (
         ${benchmarkMark}
       </div>
       ${valueMarkup}
-      <span class="quota-reset" title="${escapeAttr(resetDescription)}">${escapeHtml(shortReset)}</span>
+      <span class="quota-reset" title="${escapeAttr(resetDescription)}">${escapeHtml(liveReset.short)}</span>
     </div>`;
 };
 
@@ -223,16 +248,17 @@ const collapsedWindowRow = (
   const percent = selection.quotaDisplay === "used"
     ? 100 - window.remainingPercent!
     : window.remainingPercent!;
-  const reset = expired ? "past" : historical ? "" : !resetAt
-    ? "no reset"
-    : formatResetShort(resetAt, selection.resetTime, now);
-  const summary = expired || historical
+  const reset = expired ? undefined : resetText(window, resetAt, selection, now, historical);
+  const visibleReset = expired ? "past" : reset ? reset.short : historical ? "" : "no reset";
+  const summary = expired
     ? "last sampled"
-    : resetAt ? `resets ${formatReset(resetAt, selection.resetTime, now)}` : "no reset";
+    : historical
+      ? reset ? `last sampled, ${reset.description}` : "last sampled"
+      : reset ? `resets ${reset.full}` : "no reset";
   return `<span class="quota-provider-summary${expired || historical ? " quota-historical" : ""}" data-collapsed-window="${escapeAttr(window.id)}" title="${escapeAttr(windowLabel)} ${percent.toFixed(0)}% ${selection.quotaDisplay}, ${escapeAttr(summary)}${sampleAge ? `. ${escapeAttr(sampleAge)}` : ""}">
     <span class="quota-label">${label(windowLabel)}</span>
     <span class="quota-value">${percent.toFixed(0)}%</span>
-    <span class="quota-reset">${escapeHtml(reset)}</span>
+    <span class="quota-reset">${escapeHtml(visibleReset)}</span>
   </span>`;
 };
 
