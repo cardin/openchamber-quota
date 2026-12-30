@@ -3,6 +3,7 @@ import type { SettingsService } from "./settings.ts";
 import { validateSnapshot } from "./snapshot-schema.ts";
 import { QUOTA_EVENTS } from "../core/events.ts";
 import type { QuotaEventTopic } from "../core/events.ts";
+import { isAllocationEpoch } from "../core/bridge.ts";
 
 export type RouteRequest = {
   method: string;
@@ -111,7 +112,19 @@ export const handleRequest = async (
     return json(200, result.envelope);
   }
   if (method === "GET" && url.pathname === "/bridge/state") {
-    return json(200, await deps.snapshot.bridgeState());
+    if (url.search && url.search !== "?version=2") return error(400, "bad_request", "Unsupported bridge state version.");
+    return json(200, await deps.snapshot.bridgeState(url.search ? 2 : 1));
+  }
+  if (method === "POST" && url.pathname === "/bridge/allocation-scope") {
+    const body = readBody(request.body);
+    if (url.search || !body || Object.keys(body).length !== 2 ||
+        !isAllocationEpoch(body.previous) || !isAllocationEpoch(body.epoch)) {
+      return error(400, "bad_request", "Invalid Azure allocation scope change.");
+    }
+    const result = await deps.snapshot.updateAllocationEpoch(body.previous, body.epoch);
+    if (result === "conflict") return error(409, "conflict", "Azure allocation configuration changed.");
+    if (result === "changed") deps.onEvent?.(QUOTA_EVENTS.snapshot);
+    return json(200, { accepted: true });
   }
   if (method === "POST" && url.pathname === "/bridge/snapshot") {
     const body = readBody(request.body);

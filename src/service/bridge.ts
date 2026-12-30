@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
-  BRIDGE_PROVIDER_IDS,
+  AZURE_ALLOCATION,
   BRIDGE_PROVIDERS,
   BridgeTiming,
   bridgeMinimums,
+  bridgeProviderIds,
+  isAllocationEpoch,
 } from "../core/bridge.ts";
 import type {
   BridgeProviderId,
@@ -35,6 +37,7 @@ export class BridgeService {
   private deadlineAt: number | null = null;
   private lastAcceptedGeneratedAt = 0;
   private expired = false;
+  private allocationEpoch: string | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: BridgeDeps) {
@@ -83,18 +86,30 @@ export class BridgeService {
     return false;
   }
 
-  state(): BridgeState {
+  restoreAllocationEpoch(epoch: unknown): void {
+    if (isAllocationEpoch(epoch)) this.allocationEpoch = epoch;
+  }
+
+  changeAllocationEpoch(previous: string | null, epoch: string | null): "changed" | "same" | "conflict" {
+    if (epoch === this.allocationEpoch) return "same";
+    if (previous !== this.allocationEpoch) return "conflict";
+    this.allocationEpoch = epoch;
+    return "changed";
+  }
+
+  state(version: 1 | 2 = 2): BridgeState {
     const now = this.now();
     this.expire(now);
     return {
-      version: 1,
+      version,
       serverId: this.deps.serverId,
-      providers: [...BRIDGE_PROVIDER_IDS],
+      providers: [...bridgeProviderIds(version)],
       refreshRequested: this.requestId !== null,
       requestId: this.requestId,
       deadlineAt: this.deadlineAt,
-      providerMinimums: bridgeMinimums(),
+      providerMinimums: bridgeMinimums(version),
       serverTime: now,
+      ...(version === 2 ? { allocationEpoch: this.allocationEpoch } : {}),
     };
   }
 
@@ -102,10 +117,14 @@ export class BridgeService {
     const now = this.now();
     this.expire(now);
     if (!isRecord(input)) return { ok: false, status: 400, message: "Body must be a JSON object." };
-    if (Object.keys(input).some((key) => !bridgeFields.has(key))) {
+    const version = input.version;
+    if (version !== 1 && version !== 2) return { ok: false, status: 400, message: "Unsupported bridge version." };
+    if (Object.keys(input).some((key) => !bridgeFields.has(key) && !(version === 2 && key === "allocationEpoch"))) {
       return { ok: false, status: 400, message: "Unknown bridge snapshot field." };
     }
-    if (input.version !== 1) return { ok: false, status: 400, message: "Unsupported bridge version." };
+    if (version === 2 && !isAllocationEpoch(input.allocationEpoch)) {
+      return { ok: false, status: 400, message: "Invalid Azure allocation epoch." };
+    }
     if (input.serverId !== this.deps.serverId) {
       return { ok: false, status: 400, message: "Bridge snapshot belongs to another server." };
     }
@@ -119,15 +138,16 @@ export class BridgeService {
       return { ok: false, status: 400, message: "providers must be an array." };
     }
     const providers = input.providers as ProviderSnapshot[];
-    if (providers.length !== BRIDGE_PROVIDERS.length) {
-      return { ok: false, status: 400, message: "A bridge result needs exactly six providers." };
+    const expected = bridgeProviderIds(version);
+    if (providers.length !== expected.length) {
+      return { ok: false, status: 400, message: "A bridge result needs every declared provider." };
     }
     const seenIds = new Set<string>();
     const seenKinds = new Set<string>();
     for (const provider of providers) {
       if (!isRecord(provider)) return { ok: false, status: 400, message: "Invalid provider entry." };
       const row = BRIDGE_PROVIDERS.find((candidate) => candidate.connectionId === provider.connectionId);
-      if (!row || row.kind !== provider.kind || row.label !== provider.label) {
+      if (!row || !expected.includes(row.id) || row.kind !== provider.kind || row.label !== provider.label) {
         return { ok: false, status: 400, message: "A bridge result has an undeclared provider." };
       }
       if (seenIds.has(provider.connectionId) || seenKinds.has(provider.kind)) {
@@ -135,6 +155,10 @@ export class BridgeService {
       }
       if (provider.state === "loading" || provider.refreshing !== false) {
         return { ok: false, status: 400, message: "A completed bridge result cannot still be refreshing." };
+      }
+      if (row.id === AZURE_ALLOCATION.id && input.allocationEpoch === null &&
+          (provider.state === "ok" || provider.caps?.length)) {
+        return { ok: false, status: 400, message: "Azure allocation needs an active scope." };
       }
       if (
         provider.state === "unconfigured" &&
@@ -164,6 +188,9 @@ export class BridgeService {
 
     const generatedAt = Date.parse(input.generatedAt);
     const requestId = input.requestId as string | null;
+    if (version === 2 && input.allocationEpoch !== this.allocationEpoch) {
+      return { ok: false, status: 409, message: "Azure allocation configuration changed." };
+    }
     if (requestId !== null) {
       if (this.requestId !== requestId) {
         return {
@@ -182,10 +209,11 @@ export class BridgeService {
     }
 
     const snapshot: BridgeSnapshot = {
-      version: 1,
+      version,
       serverId: this.deps.serverId,
       requestId,
       generatedAt: input.generatedAt,
+      ...(version === 2 ? { allocationEpoch: this.allocationEpoch } : {}),
       providers: providers.map((provider) => ({
         ...provider,
         windows: provider.windows.map((window) =>
@@ -208,4 +236,4 @@ export class BridgeService {
 }
 
 export const bridgeProviderMinimum = (id: BridgeProviderId): number =>
-  bridgeMinimums()[id];
+  BridgeTiming.fetchIntervalMs;

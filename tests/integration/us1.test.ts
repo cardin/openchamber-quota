@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { SnapshotService } from "../../src/service/snapshot.ts";
@@ -13,6 +13,29 @@ import { DEFAULT_SELECTION, type ProviderSnapshot } from "../../src/core/types.t
 import { renderProvider } from "../../src/section/view/window.ts";
 
 describe("US1 integration", () => {
+  test("an installed six-provider cache survives the Azure provider expansion", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-int-azure-upgrade-"));
+    try {
+      const baseline = bridgeProviders().slice(0, 6);
+      await writeFile(path.join(dir, "cache.json"), JSON.stringify({
+        version: 1,
+        generatedAt: new Date(NOW).toISOString(),
+        providers: baseline,
+        bridgeConnected: true,
+      }));
+      const service = new SnapshotService({ dataDir: dir, now: () => NOW });
+      await service.loadCache();
+      const snapshot = service.getSnapshot();
+      expect(snapshot.providers).toHaveLength(8);
+      expect(snapshot.providers.slice(0, 6).map((provider) => provider.fetchedAt)).toEqual(
+        baseline.map((provider) => provider.fetchedAt),
+      );
+      expect(snapshot.providers.slice(6).map((provider) => provider.state)).toEqual(["unconfigured", "unconfigured"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a reconnect waiting for its next fetch keeps recent restored readings quiet", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "quota-int-cache-"));
     const serverId = "a".repeat(64);
@@ -87,7 +110,7 @@ describe("US1 integration", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  test("shows the six OpenCode sources and shares pre-data choices", async () => {
+  test("shows the declared bridge sources and shares pre-data choices", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "quota-int-shared-"));
     const settings = new SettingsService(dir);
     await settings.load();
@@ -109,6 +132,8 @@ describe("US1 integration", () => {
         "bridge-codex",
         "bridge-tavily",
         "bridge-exa",
+        "bridge-azure-foundry",
+        "bridge-azure-allocation",
       ]);
       expect(before.providers.find((entry) => entry.connectionId === "bridge-codex")?.state).toBe(
         "unconfigured",

@@ -60,6 +60,35 @@ export const bridgeProviderFixture = (
       refreshing: false,
     };
   }
+  if (row.id === "azure-allocation") {
+    return {
+      connectionId: row.connectionId,
+      kind: row.kind,
+      label: row.label,
+      state: "ok",
+      windows: [],
+      caps: [{ id: "OpenAI.GlobalStandard.gpt-4o", label: "OpenAI.GlobalStandard.gpt-4o", used: 2, limit: 10, unit: "quota units" }],
+      balances: [],
+      fetchedAt: new Date(NOW).toISOString(),
+      refreshing: false,
+    };
+  }
+  if (row.id === "azure") {
+    return {
+      connectionId: row.connectionId,
+      kind: row.kind,
+      label: row.label,
+      state: "ok",
+      windows: [{
+        id: "tokens", label: "Tokens", remainingPercent: 50,
+        used: { value: 500, unit: "tokens" }, limit: { value: 1000, unit: "tokens" },
+      }],
+      caps: [],
+      balances: [],
+      fetchedAt: new Date(NOW).toISOString(),
+      refreshing: false,
+    };
+  }
   return {
     connectionId: row.connectionId,
     kind: row.kind,
@@ -88,10 +117,14 @@ export const bridgeSnapshotFixture = (
   serverId: string,
   requestId: string | null = null,
   providers: ProviderSnapshot[] = bridgeProviders(),
+  allocationEpoch: string | null = null,
 ): BridgeSnapshot => ({
-  version: 1,
+  version: 2,
   serverId,
   requestId,
   generatedAt: new Date(NOW + 5_000).toISOString(),
-  providers,
+  providers: providers.map((provider) => provider.kind === "azure-allocation" && !allocationEpoch && provider.state === "ok"
+    ? bridgeProviderFixture(7, "unconfigured")
+    : provider),
+  allocationEpoch,
 });

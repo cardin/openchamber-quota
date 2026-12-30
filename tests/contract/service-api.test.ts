@@ -47,7 +47,7 @@ const deps = async (): Promise<{
     bridgeState: async () => ({
       version: 1 as const,
       serverId: "a".repeat(64),
-      providers: ["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa"] as const,
+      providers: ["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa", "azure", "azure-allocation"] as const,
       refreshRequested: false,
       requestId: null,
       deadlineAt: null,
@@ -58,6 +58,8 @@ const deps = async (): Promise<{
         openai: 300_000,
         tavily: 300_000,
         exa: 300_000,
+        azure: 300_000,
+        "azure-allocation": 300_000,
       },
       serverTime: NOW,
     }),

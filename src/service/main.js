@@ -7747,15 +7747,40 @@ import os from "node:os";
 import path from "node:path";
 
 // src/core/bridge.ts
+var AZURE_OBSERVATION = {
+  id: "azure",
+  integrationId: null,
+  connectionId: "bridge-azure-foundry",
+  kind: "azure-foundry",
+  label: "Azure Foundry · rate limits"
+};
+var AZURE_OBSERVED_METERS = ["tokens", "requests"];
+var AZURE_ALLOCATION = {
+  id: "azure-allocation",
+  integrationId: null,
+  connectionId: "bridge-azure-allocation",
+  kind: "azure-allocation",
+  label: "Azure Foundry · allocation"
+};
 var BRIDGE_PROVIDERS = [
   { id: "openrouter", integrationId: "openrouter", connectionId: "bridge-openrouter", kind: "openrouter", label: "OpenRouter" },
   { id: "opencode-go", integrationId: "opencode", connectionId: "bridge-opencode-go", kind: "opencode-go", label: "OpenCode Go" },
   { id: "opencode", integrationId: "opencode", connectionId: "bridge-opencode-zen", kind: "opencode-zen", label: "OpenCode Zen" },
   { id: "openai", integrationId: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
   { id: "tavily", integrationId: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
-  { id: "exa", integrationId: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" }
+  { id: "exa", integrationId: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" },
+  AZURE_OBSERVATION,
+  AZURE_ALLOCATION
 ];
 var BRIDGE_PROVIDER_IDS = BRIDGE_PROVIDERS.map((provider) => provider.id);
+var LEGACY_BRIDGE_PROVIDER_IDS = BRIDGE_PROVIDER_IDS.filter((id) => id !== AZURE_OBSERVATION.id && id !== AZURE_ALLOCATION.id);
+var bridgeProviderIds = (version) => version === 1 ? LEGACY_BRIDGE_PROVIDER_IDS : BRIDGE_PROVIDER_IDS;
+var hasBridgeProviderSet = (value, version) => {
+  const known = bridgeProviderIds(version);
+  return Array.isArray(value) && value.length === known.length && known.every((id) => value.includes(id));
+};
+var isAllocationEpoch = (value) => value === null || typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+var POLLED_PROVIDER_IDS = BRIDGE_PROVIDER_IDS.filter((id) => id !== AZURE_OBSERVATION.id);
 var BRIDGE_ROWS = new Map(BRIDGE_PROVIDERS.map((provider) => [provider.id, provider]));
 var BRIDGE_CONNECTION_IDS = BRIDGE_PROVIDERS.map((provider) => provider.connectionId);
 var isBridgeConnectionId = (id) => BRIDGE_PROVIDERS.some((provider) => provider.connectionId === id);
@@ -7768,9 +7793,9 @@ var BridgeTiming = {
   sectionWaitMs: 15000,
   staleAfterMs: 600000
 };
-var bridgeMinimums = () => {
+var bridgeMinimums = (version = 2) => {
   const result = {};
-  for (const id of BRIDGE_PROVIDER_IDS)
+  for (const id of bridgeProviderIds(version))
     result[id] = BridgeTiming.fetchIntervalMs;
   return result;
 };
@@ -7805,16 +7830,9 @@ var isBridgeDescriptor = (value) => {
   if (typeof entry.token !== "string" || entry.token.length < 16 || entry.token.length > 256) {
     return false;
   }
-  if (!Array.isArray(entry.providers) || entry.providers.length !== BRIDGE_PROVIDER_IDS.length) {
+  if (!hasBridgeProviderSet(entry.providers, 1))
     return false;
-  }
-  const ids = new Set;
-  for (const provider of entry.providers) {
-    if (!BRIDGE_PROVIDER_IDS.includes(provider))
-      return false;
-    ids.add(provider);
-  }
-  if (ids.size !== BRIDGE_PROVIDER_IDS.length)
+  if (entry.protocol !== undefined && entry.protocol !== 2)
     return false;
   return typeof entry.createdAt === "string" && Number.isFinite(Date.parse(entry.createdAt));
 };
@@ -7876,6 +7894,8 @@ var quota_snapshot_schema_default = {
           enum: [
             "codex",
             "exa",
+            "azure-foundry",
+            "azure-allocation",
             "opencode-go",
             "openrouter",
             "tavily",
@@ -7925,6 +7945,23 @@ var quota_snapshot_schema_default = {
         }
       },
       allOf: [
+        {
+          if: { properties: { kind: { not: { const: "azure-foundry" } } } },
+          then: {
+            properties: {
+              windows: {
+                type: "array",
+                items: {
+                  type: "object",
+                  anyOf: [
+                    { required: ["resetAt"] },
+                    { required: ["error"] }
+                  ]
+                }
+              }
+            }
+          }
+        },
         {
           if: {
             properties: {
@@ -7988,8 +8025,7 @@ var quota_snapshot_schema_default = {
       anyOf: [
         {
           required: [
-            "remainingPercent",
-            "resetAt"
+            "remainingPercent"
           ]
         },
         {
@@ -8171,16 +8207,25 @@ var mergeBridgeResult = (state, incoming, now) => {
       }
     }
     if (provider.state === "ok") {
+      if (row.id === AZURE_OBSERVATION.id && sample?.fetchedAt && provider.fetchedAt && Date.parse(provider.fetchedAt) < Date.parse(sample.fetchedAt))
+        continue;
       const fresh = clone(provider);
       current[row.connectionId] = fresh;
       lastSuccess[row.connectionId] = clone(fresh);
       continue;
     }
     if (provider.state === "unconfigured") {
+      if (row.id === AZURE_ALLOCATION.id)
+        delete lastSuccess[row.connectionId];
       current[row.connectionId] = clone(provider);
       continue;
     }
     if (provider.state === "error" || provider.state === "loading") {
+      if (row.id === AZURE_ALLOCATION.id && !transient(provider.error)) {
+        delete lastSuccess[row.connectionId];
+        current[row.connectionId] = clone(provider);
+        continue;
+      }
       const rejected = previous?.state === "unconfigured" || previous?.error?.code === "auth";
       if (rejected) {
         if (isBridgeNotice(provider.error))
@@ -8236,7 +8281,7 @@ var markBridgePending = (state, pending) => {
     const existing = current[row.connectionId];
     if (!existing)
       continue;
-    current[row.connectionId] = { ...existing, refreshing: pending };
+    current[row.connectionId] = { ...existing, refreshing: pending && row.id !== AZURE_OBSERVATION.id };
   }
   return { current, lastSuccess: state.lastSuccess };
 };
@@ -8258,6 +8303,7 @@ class BridgeService {
   deadlineAt = null;
   lastAcceptedGeneratedAt = 0;
   expired = false;
+  allocationEpoch = null;
   now;
   constructor(deps) {
     this.deps = deps;
@@ -8299,18 +8345,31 @@ class BridgeService {
     }
     return false;
   }
-  state() {
+  restoreAllocationEpoch(epoch) {
+    if (isAllocationEpoch(epoch))
+      this.allocationEpoch = epoch;
+  }
+  changeAllocationEpoch(previous, epoch) {
+    if (epoch === this.allocationEpoch)
+      return "same";
+    if (previous !== this.allocationEpoch)
+      return "conflict";
+    this.allocationEpoch = epoch;
+    return "changed";
+  }
+  state(version = 2) {
     const now = this.now();
     this.expire(now);
     return {
-      version: 1,
+      version,
       serverId: this.deps.serverId,
-      providers: [...BRIDGE_PROVIDER_IDS],
+      providers: [...bridgeProviderIds(version)],
       refreshRequested: this.requestId !== null,
       requestId: this.requestId,
       deadlineAt: this.deadlineAt,
-      providerMinimums: bridgeMinimums(),
-      serverTime: now
+      providerMinimums: bridgeMinimums(version),
+      serverTime: now,
+      ...version === 2 ? { allocationEpoch: this.allocationEpoch } : {}
     };
   }
   accept(input) {
@@ -8318,11 +8377,15 @@ class BridgeService {
     this.expire(now);
     if (!isRecord(input))
       return { ok: false, status: 400, message: "Body must be a JSON object." };
-    if (Object.keys(input).some((key) => !bridgeFields.has(key))) {
+    const version = input.version;
+    if (version !== 1 && version !== 2)
+      return { ok: false, status: 400, message: "Unsupported bridge version." };
+    if (Object.keys(input).some((key) => !bridgeFields.has(key) && !(version === 2 && key === "allocationEpoch"))) {
       return { ok: false, status: 400, message: "Unknown bridge snapshot field." };
     }
-    if (input.version !== 1)
-      return { ok: false, status: 400, message: "Unsupported bridge version." };
+    if (version === 2 && !isAllocationEpoch(input.allocationEpoch)) {
+      return { ok: false, status: 400, message: "Invalid Azure allocation epoch." };
+    }
     if (input.serverId !== this.deps.serverId) {
       return { ok: false, status: 400, message: "Bridge snapshot belongs to another server." };
     }
@@ -8336,8 +8399,9 @@ class BridgeService {
       return { ok: false, status: 400, message: "providers must be an array." };
     }
     const providers = input.providers;
-    if (providers.length !== BRIDGE_PROVIDERS.length) {
-      return { ok: false, status: 400, message: "A bridge result needs exactly six providers." };
+    const expected = bridgeProviderIds(version);
+    if (providers.length !== expected.length) {
+      return { ok: false, status: 400, message: "A bridge result needs every declared provider." };
     }
     const seenIds = new Set;
     const seenKinds = new Set;
@@ -8345,7 +8409,7 @@ class BridgeService {
       if (!isRecord(provider))
         return { ok: false, status: 400, message: "Invalid provider entry." };
       const row = BRIDGE_PROVIDERS.find((candidate) => candidate.connectionId === provider.connectionId);
-      if (!row || row.kind !== provider.kind || row.label !== provider.label) {
+      if (!row || !expected.includes(row.id) || row.kind !== provider.kind || row.label !== provider.label) {
         return { ok: false, status: 400, message: "A bridge result has an undeclared provider." };
       }
       if (seenIds.has(provider.connectionId) || seenKinds.has(provider.kind)) {
@@ -8353,6 +8417,9 @@ class BridgeService {
       }
       if (provider.state === "loading" || provider.refreshing !== false) {
         return { ok: false, status: 400, message: "A completed bridge result cannot still be refreshing." };
+      }
+      if (row.id === AZURE_ALLOCATION.id && input.allocationEpoch === null && (provider.state === "ok" || provider.caps?.length)) {
+        return { ok: false, status: 400, message: "Azure allocation needs an active scope." };
       }
       if (provider.state === "unconfigured" && (Array.isArray(provider.windows) && provider.windows.length > 0 || Array.isArray(provider.caps) && provider.caps.length > 0 || Array.isArray(provider.balances) && provider.balances.length > 0 || provider.error?.code !== "not_configured")) {
         return {
@@ -8373,6 +8440,9 @@ class BridgeService {
     }
     const generatedAt = Date.parse(input.generatedAt);
     const requestId = input.requestId;
+    if (version === 2 && input.allocationEpoch !== this.allocationEpoch) {
+      return { ok: false, status: 409, message: "Azure allocation configuration changed." };
+    }
     if (requestId !== null) {
       if (this.requestId !== requestId) {
         return {
@@ -8390,10 +8460,11 @@ class BridgeService {
       };
     }
     const snapshot = {
-      version: 1,
+      version,
       serverId: this.deps.serverId,
       requestId,
       generatedAt: input.generatedAt,
+      ...version === 2 ? { allocationEpoch: this.allocationEpoch } : {},
       providers: providers.map((provider) => ({
         ...provider,
         windows: provider.windows.map((window2) => window2.error ? { ...window2, error: { ...window2.error, message: sanitizeMessage(window2.error.message) } } : window2),
@@ -8466,7 +8537,8 @@ class BridgeDescriptorWriter {
       serverId,
       port,
       token: randomBytes(32).toString("hex"),
-      providers: [...BRIDGE_PROVIDER_IDS],
+      providers: [...LEGACY_BRIDGE_PROVIDER_IDS],
+      protocol: 2,
       createdAt: new Date(now()).toISOString()
     };
   }
@@ -8595,7 +8667,7 @@ var reconcileFirstSuccess = (selection, providers) => {
     if (next.initializedBridgeWindows.includes(row.connectionId))
       continue;
     if (!next.explicitWindowSelections.includes(row.connectionId)) {
-      next.windows[row.connectionId] = provider.windows.map((window2) => window2.id);
+      next.windows[row.connectionId] = row.id === AZURE_OBSERVATION.id ? [...AZURE_OBSERVED_METERS] : provider.windows.map((window2) => window2.id);
     }
     next.initializedBridgeWindows = addUnique(next.initializedBridgeWindows, row.connectionId);
     changed = true;
@@ -8834,6 +8906,7 @@ class SnapshotService {
   now;
   bridge;
   bridgeConnected = false;
+  bridgeVersion;
   cacheWrites = Promise.resolve();
   constructor(deps) {
     this.deps = deps;
@@ -8854,6 +8927,9 @@ class SnapshotService {
       this.generatedAt = cached.generatedAt;
       this.bridgeConnected = cached.bridgeConnected === true || Object.keys(cached.lastSuccess ?? {}).some(isBridgeConnectionId) || providers.some((provider) => provider.fetchedAt);
       this.bridge.restorePublication(cached.bridgePublication);
+      this.bridge.restoreAllocationEpoch(cached.allocationEpoch);
+      if (cached.bridgeVersion === 1 || cached.bridgeVersion === 2)
+        this.bridgeVersion = cached.bridgeVersion;
       const success = (provider) => ({
         ...structuredClone(provider),
         error: undefined
@@ -8885,7 +8961,12 @@ class SnapshotService {
   }
   bridgeProviders() {
     this.ensureBridgeProviders();
-    return BRIDGE_PROVIDERS.map((row) => structuredClone(this.providers.get(row.connectionId)));
+    return BRIDGE_PROVIDERS.map((row) => {
+      const entry = structuredClone(this.providers.get(row.connectionId));
+      if (row.id === AZURE_OBSERVATION.id)
+        entry.refreshing = false;
+      return entry;
+    });
   }
   getSnapshot() {
     this.ensureBridgeProviders();
@@ -8895,7 +8976,11 @@ class SnapshotService {
     const pending = this.bridge.pending();
     const providers = BRIDGE_PROVIDERS.map((row) => {
       const entry = this.providers.get(row.connectionId);
-      const current = entry.refreshing === pending ? entry : { ...entry, refreshing: pending };
+      const azure = row.id === AZURE_OBSERVATION.id || row.id === AZURE_ALLOCATION.id;
+      if (azure && this.bridgeVersion === 1)
+        return notConfiguredEntry(row);
+      const refreshing = pending && row.id !== AZURE_OBSERVATION.id;
+      const current = entry.refreshing === refreshing ? entry : { ...entry, refreshing };
       if (current.state === "ok" && !current.error && isStaleSample(current, this.now())) {
         return {
           ...current,
@@ -8946,6 +9031,7 @@ class SnapshotService {
   }
   async acceptBridge(snapshot) {
     this.bridgeConnected = true;
+    this.bridgeVersion = snapshot.version;
     const merged = mergeBridgeResult({
       current: Object.fromEntries(this.providers),
       lastSuccess: Object.fromEntries(this.lastSuccess)
@@ -8975,12 +9061,22 @@ class SnapshotService {
     await this.acceptBridge(accepted.snapshot);
     return { ok: true, requestId: accepted.snapshot.requestId };
   }
-  async bridgeState() {
+  async updateAllocationEpoch(previous, epoch) {
+    const change = this.bridge.changeAllocationEpoch(previous, epoch);
+    if (change === "changed") {
+      this.providers.set(AZURE_ALLOCATION.connectionId, notConfiguredEntry(AZURE_ALLOCATION));
+      this.lastSuccess.delete(AZURE_ALLOCATION.connectionId);
+      this.generatedAt = new Date(this.now()).toISOString();
+      await this.saveCache();
+    }
+    return change;
+  }
+  async bridgeState(version = 2) {
     if (this.bridge.isExpired()) {
       this.markUnavailable(bridgeUnavailableMessage);
       await this.saveCache();
     }
-    return this.bridge.state();
+    return this.bridge.state(version);
   }
   saveCache() {
     const write = async () => {
@@ -8989,8 +9085,11 @@ class SnapshotService {
       const temp = `${file}.${process.pid}.${randomUUID3()}.tmp`;
       const payload = {
         ...this.getSnapshot(),
+        ...this.bridgeVersion === 1 ? { providers: this.bridgeProviders() } : {},
         bridgeConnected: this.bridgeConnected,
         bridgePublication: this.bridge.lastPublication(),
+        bridgeVersion: this.bridgeVersion,
+        allocationEpoch: this.bridge.state().allocationEpoch,
         lastSuccess: Object.fromEntries(this.lastSuccess)
       };
       await writeFile3(temp, JSON.stringify(payload, null, 2), { mode: 384 });
@@ -9084,7 +9183,21 @@ var handleRequest = async (deps, request) => {
     return json(200, result.envelope);
   }
   if (method === "GET" && url.pathname === "/bridge/state") {
-    return json(200, await deps.snapshot.bridgeState());
+    if (url.search && url.search !== "?version=2")
+      return error(400, "bad_request", "Unsupported bridge state version.");
+    return json(200, await deps.snapshot.bridgeState(url.search ? 2 : 1));
+  }
+  if (method === "POST" && url.pathname === "/bridge/allocation-scope") {
+    const body = readBody(request.body);
+    if (url.search || !body || Object.keys(body).length !== 2 || !isAllocationEpoch(body.previous) || !isAllocationEpoch(body.epoch)) {
+      return error(400, "bad_request", "Invalid Azure allocation scope change.");
+    }
+    const result = await deps.snapshot.updateAllocationEpoch(body.previous, body.epoch);
+    if (result === "conflict")
+      return error(409, "conflict", "Azure allocation configuration changed.");
+    if (result === "changed")
+      deps.onEvent?.(QUOTA_EVENTS.snapshot);
+    return json(200, { accepted: true });
   }
   if (method === "POST" && url.pathname === "/bridge/snapshot") {
     const body = readBody(request.body);

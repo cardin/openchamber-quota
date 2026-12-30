@@ -9,13 +9,14 @@ import {
 } from "../../src/core/snapshot-merge.ts";
 import { bridgeProviderFixture, bridgeProviders } from "../fixtures/bridge.ts";
 import { NOW } from "../fixtures/provider.ts";
+import { AZURE_ALLOCATION, AZURE_OBSERVATION } from "../../src/core/bridge.ts";
 
 const emptyState = () => ({ current: {}, lastSuccess: {} });
 
 describe("snapshot merge", () => {
-  test("a complete ok cycle updates all six and keeps their sample time", () => {
+  test("a complete ok cycle updates all eight and keeps their sample time", () => {
     const state = mergeBridgeResult(emptyState(), bridgeProviders(), NOW);
-    expect(Object.keys(state.current)).toHaveLength(6);
+    expect(Object.keys(state.current)).toHaveLength(8);
     for (const provider of bridgeProviders()) {
       expect(state.current[provider.connectionId].state).toBe("ok");
       expect(state.current[provider.connectionId].fetchedAt).toBe(provider.fetchedAt);
@@ -63,6 +64,23 @@ describe("snapshot merge", () => {
     expect(next.current[auth[3].connectionId].state).toBe("error");
     expect(next.current[auth[3].connectionId].error?.code).toBe("auth");
     expect(next.current[auth[3].connectionId].windows).toHaveLength(0);
+  });
+
+  test("Azure allocation errors cannot revive old-scope caps or replace passive and other readings", () => {
+    const successful = mergeBridgeResult(emptyState(), bridgeProviders(), NOW);
+    const attempt = bridgeProviders();
+    attempt[7] = bridgeProviderFixture(7, "error");
+    const failed = mergeBridgeResult(successful, attempt, NOW + 1000);
+    expect(failed.current[AZURE_ALLOCATION.connectionId]).toMatchObject({
+      state: "error", caps: [], error: { code: "auth" },
+    });
+    expect(failed.lastSuccess[AZURE_ALLOCATION.connectionId]).toBeUndefined();
+    expect(failed.current[AZURE_OBSERVATION.connectionId]).toEqual(successful.current[AZURE_OBSERVATION.connectionId]);
+    expect(failed.current["bridge-codex"]).toEqual(successful.current["bridge-codex"]);
+
+    const disabled = mergeBridgeResult(successful, [bridgeProviderFixture(7, "unconfigured")], NOW + 2000);
+    expect(disabled.lastSuccess[AZURE_ALLOCATION.connectionId]).toBeUndefined();
+    expect(disabled.current[AZURE_ALLOCATION.connectionId]).toMatchObject({ state: "unconfigured", caps: [] });
   });
 
   test("a connectivity failure after auth replaces the auth notice without reviving quota", () => {

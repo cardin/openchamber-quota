@@ -5,7 +5,7 @@ import {
   descriptorUrl,
   isBridgeDescriptor,
 } from "../core/bridge-path.ts";
-import { BRIDGE_PROVIDER_IDS } from "../core/bridge.ts";
+import { hasBridgeProviderSet, isAllocationEpoch } from "../core/bridge.ts";
 import type { BridgeDescriptor, BridgeSnapshot, BridgeState } from "../core/types.ts";
 
 export type Discovery =
@@ -17,18 +17,18 @@ export type Discovery =
 export const isBridgeState = (value: unknown): value is BridgeState => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const state = value as Record<string, unknown>;
-  if (state.version !== 1 || typeof state.serverId !== "string") return false;
-  if (!Array.isArray(state.providers) || state.providers.length !== BRIDGE_PROVIDER_IDS.length) {
-    return false;
-  }
-  if (!state.providers.every((id) => BRIDGE_PROVIDER_IDS.includes(id as never))) return false;
+  if ((state.version !== 1 && state.version !== 2) || typeof state.serverId !== "string") return false;
+  if (!hasBridgeProviderSet(state.providers, state.version)) return false;
+  if (state.version === 2 ? !isAllocationEpoch(state.allocationEpoch) : "allocationEpoch" in state) return false;
   if (typeof state.refreshRequested !== "boolean") return false;
-  if (state.requestId !== null && typeof state.requestId !== "string") return false;
-  if (state.deadlineAt !== null && typeof state.deadlineAt !== "number") return false;
-  if (typeof state.serverTime !== "number") return false;
+  if (state.refreshRequested) {
+    if (typeof state.requestId !== "string" || !state.requestId || state.requestId.length > 200 ||
+        typeof state.deadlineAt !== "number" || !Number.isFinite(state.deadlineAt)) return false;
+  } else if (state.requestId !== null || state.deadlineAt !== null) return false;
+  if (typeof state.serverTime !== "number" || !Number.isFinite(state.serverTime)) return false;
   const minimums = state.providerMinimums;
   if (!minimums || typeof minimums !== "object" || Array.isArray(minimums)) return false;
-  return BRIDGE_PROVIDER_IDS.every((id) => {
+  return Object.keys(minimums).length === state.providers.length && state.providers.every((id) => {
     const value = (minimums as Record<string, unknown>)[id];
     return typeof value === "number" && Number.isFinite(value) && value > 0;
   });
@@ -94,12 +94,30 @@ export const fetchState = async (
   timeoutMs = 2_000,
 ): Promise<BridgeState | null> => {
   try {
-    const body = await request(descriptor, "/bridge/state", { method: "GET" }, timeoutMs,
+    const version = descriptor.protocol ?? 1;
+    const route = version === 2 ? "/bridge/state?version=2" : "/bridge/state";
+    const body = await request(descriptor, route, { method: "GET" }, timeoutMs,
       (response) => response.status === 200 ? response.json() as Promise<unknown> : null);
-    if (!isBridgeState(body) || body.serverId !== descriptor.serverId) return null;
+    if (!isBridgeState(body) || body.serverId !== descriptor.serverId || body.version !== version) return null;
     return body;
   } catch {
     return null;
+  }
+};
+
+export const postAllocationEpoch = async (
+  descriptor: BridgeDescriptor,
+  previous: string | null,
+  epoch: string | null,
+): Promise<boolean> => {
+  try {
+    return await request(descriptor, "/bridge/allocation-scope", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ previous, epoch }),
+    }, 1000, (response) => response.status === 200);
+  } catch {
+    return false;
   }
 };
 

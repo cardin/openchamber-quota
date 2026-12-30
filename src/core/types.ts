@@ -5,6 +5,8 @@ export const PROVIDER_KINDS = [
   "openrouter",
   "tavily",
   "opencode-zen",
+  "azure-foundry",
+  "azure-allocation",
 ] as const;
 
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -163,7 +165,9 @@ export type BridgeProviderId =
   | "opencode"
   | "openai"
   | "tavily"
-  | "exa";
+  | "exa"
+  | "azure"
+  | "azure-allocation";
 
 export type BridgeDescriptor = {
   version: 1;
@@ -172,23 +176,27 @@ export type BridgeDescriptor = {
   token: string;
   providers: BridgeProviderId[];
   createdAt: string;
+  /** Advertises v2 negotiation while leaving the v1 file readable. */
+  protocol?: 2;
 };
 
 export type BridgeState = {
-  version: 1;
+  version: 1 | 2;
   serverId: string;
   providers: BridgeProviderId[];
   refreshRequested: boolean;
   requestId: string | null;
   deadlineAt: number | null;
-  providerMinimums: Record<BridgeProviderId, number>;
+  providerMinimums: Partial<Record<BridgeProviderId, number>>;
   serverTime: number;
+  allocationEpoch?: string | null;
 };
 
 export type BridgeSnapshot = {
-  version: 1;
+  version: 1 | 2;
   serverId: string;
   requestId: string | null;
   generatedAt: string;
   providers: ProviderSnapshot[];
+  allocationEpoch?: string | null;
 };

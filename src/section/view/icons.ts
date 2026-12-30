@@ -25,5 +25,8 @@ export const providerIcon = (kind: ProviderKind): string => {
   }
   if (kind === "opencode-go" || kind === "opencode-zen") return OPENCODE;
   if (kind === "openrouter") return brand(OPENROUTER);
-  return `<svg class="quota-tavily-mark" viewBox="11 9 36 36" width="14" height="14" aria-hidden="true" fill="currentColor"><path d="${TAVILY}"/></svg>`;
+  if (kind === "tavily") {
+    return `<svg class="quota-tavily-mark" viewBox="11 9 36 36" width="14" height="14" aria-hidden="true" fill="currentColor"><path d="${TAVILY}"/></svg>`;
+  }
+  return `<svg class="quota-cloud-mark" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 18a4 4 0 0 1-.5-8 6.5 6.5 0 0 1 12.1 1H19a3.5 3.5 0 0 1 0 7H6Z"/></svg>`;
 };

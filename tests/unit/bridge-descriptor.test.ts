@@ -1,28 +1,33 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { BridgeDescriptorWriter } from "../../src/service/bridge-descriptor.ts";
-import { bridgeMinimums } from "../../src/core/bridge.ts";
-import { bridgesDir, descriptorPath } from "../../src/core/bridge-path.ts";
+import { BridgeService } from "../../src/service/bridge.ts";
+import { bridgeProviderIds, bridgeMinimums } from "../../src/core/bridge.ts";
+import { bridgesDir, descriptorPath, pluginStatePath } from "../../src/core/bridge-path.ts";
 import { discover } from "../../src/opencode-plugin/bridge.ts";
+import { createLoop } from "../../src/opencode-plugin/index.ts";
+import { allocationScope, allocationScopeFingerprint } from "../../src/providers/azure-allocation.ts";
+import type { BridgeSnapshot } from "../../src/core/types.ts";
 import { NOW } from "../fixtures/provider.ts";
 
 const previous = process.env.XDG_CONFIG_HOME;
 let root: string;
 const servers: Array<{ close: () => Promise<void> }> = [];
 
-const stateFor = (serverId: string) => ({
-  version: 1,
+const stateFor = (serverId: string, version: 1 | 2) => ({
+  version,
   serverId,
-  providers: ["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa"],
+  providers: [...bridgeProviderIds(version)],
   refreshRequested: false,
   requestId: null,
   deadlineAt: null,
-  providerMinimums: bridgeMinimums(),
+  providerMinimums: bridgeMinimums(version),
   serverTime: NOW,
+  ...(version === 2 ? { allocationEpoch: null } : {}),
 });
 
 const startBridge = async (serverId: string, token: string): Promise<number> => {
@@ -31,9 +36,9 @@ const startBridge = async (serverId: string, token: string): Promise<number> => 
       response.writeHead(401).end("{}");
       return;
     }
-    if (request.url === "/bridge/state") {
+    if (request.url === "/bridge/state" || request.url === "/bridge/state?version=2") {
       response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify(stateFor(serverId)));
+      response.end(JSON.stringify(stateFor(serverId, request.url.endsWith("=2") ? 2 : 1)));
       return;
     }
     response.writeHead(404).end("{}");
@@ -58,7 +63,259 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+const allocationOptions = (serverId: string) => {
+  const subscriptionId = "20000000-0000-4000-8000-000000000001";
+  const region = "eastus2";
+  const meters = "OpenAI.GlobalStandard.gpt-4o";
+  const options = {
+    bridgeServerId: serverId,
+    azureQuotaSubscription: subscriptionId,
+    azureQuotaRegion: region,
+    azureQuotaMeters: meters,
+  };
+  const fingerprint = allocationScopeFingerprint(allocationScope(options)!);
+  return { options, fingerprint };
+};
+
+const startPersistenceBridge = async (serverId: string, initialEpoch: string) => {
+  const bridge = new BridgeService({ serverId });
+  bridge.restoreAllocationEpoch(initialEpoch);
+  const changes: Array<{ previous: string | null; epoch: string | null }> = [];
+  const snapshots: BridgeSnapshot[] = [];
+  let token = "";
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+    if (request.url === "/bridge/state?version=2") {
+      return response.writeHead(200).end(JSON.stringify(bridge.state()));
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (request.url === "/bridge/allocation-scope") {
+      changes.push(body);
+      const change = bridge.changeAllocationEpoch(body.previous, body.epoch);
+      return response.writeHead(change === "conflict" ? 409 : 200).end("{}");
+    }
+    const result = bridge.accept(body);
+    if (result.ok) snapshots.push(result.snapshot);
+    return response.writeHead(result.ok ? 200 : result.status).end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push({ close: () => new Promise<void>((resolve) => server.close(() => resolve())) });
+  const writer = new BridgeDescriptorWriter(serverId, (server.address() as AddressInfo).port);
+  token = writer.descriptor().token;
+  await writer.publish();
+  return { bridge, writer, changes, snapshots };
+};
+
+const waitFor = async (condition: () => boolean): Promise<void> => {
+  for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(condition()).toBe(true);
+};
+
 describe("bridge descriptor and discovery", () => {
+  test.each(["incomplete", "disabled"] as const)(
+    "publishes %s allocation setup immediately despite an inherited one-hour ARM Retry-After",
+    async (configuration) => {
+      const serverId = (configuration === "incomplete" ? "9" : "0").repeat(64);
+      const oldEpoch = "00000000-0000-4000-8000-000000000001";
+      const bridge = new BridgeService({ serverId });
+      bridge.restoreAllocationEpoch(oldEpoch);
+      const background = Promise.withResolvers<BridgeSnapshot>();
+      const scopeChanges: unknown[] = [];
+      let token: string;
+      const server = createServer(async (request, response) => {
+        if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+        if (request.url === "/bridge/state?version=2") {
+          return response.writeHead(200).end(JSON.stringify(bridge.state()));
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        if (request.url === "/bridge/allocation-scope") {
+          scopeChanges.push(body);
+          const change = bridge.changeAllocationEpoch(body.previous, body.epoch);
+          return response.writeHead(change === "conflict" ? 409 : 200).end("{}");
+        }
+        const result = bridge.accept(body);
+        if (result.ok && result.snapshot.requestId === null) background.resolve(result.snapshot);
+        return response.writeHead(result.ok ? 200 : result.status).end("{}");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      servers.push({ close: () => new Promise<void>((resolve) => server.close(() => resolve())) });
+      const writer = new BridgeDescriptorWriter(serverId, (server.address() as AddressInfo).port);
+      token = writer.descriptor().token;
+      const timingPath = pluginStatePath(serverId);
+      const lastAttemptAt = Date.now();
+      const retryAt = lastAttemptAt + 60 * 60_000;
+      await mkdir(path.dirname(timingPath), { recursive: true });
+      await writeFile(timingPath, JSON.stringify({ version: 1, providers: {
+        "azure-allocation": { lastAttemptAt, nextAllowedAt: retryAt, retryAt, failures: 1 },
+      } }));
+      await writeFile(timingPath.replace(/\.json$/, ".azure-scope"), JSON.stringify({
+        fingerprint: "d".repeat(64), epoch: oldEpoch,
+      }));
+      await writer.publish();
+      const loop = createLoop({ options: {
+        bridgeServerId: serverId,
+        ...(configuration === "incomplete" ? { azureQuotaRegion: "eastus2" } : {}),
+      } });
+      try {
+        await loop.tick();
+        const assertStatus = (providers: BridgeSnapshot["providers"]) => {
+          const allocation = providers.find((row) => row.kind === "azure-allocation");
+          expect(allocation?.caps).toEqual([]);
+          if (configuration === "incomplete") {
+            expect(allocation).toMatchObject({ state: "error", error: {
+              code: "bad_response", message: expect.stringContaining("Azure allocation needs a subscription ID"),
+            } });
+          } else expect(allocation).toMatchObject({ state: "unconfigured" });
+        };
+        assertStatus((await background.promise).providers);
+        expect(scopeChanges).toEqual([{ previous: oldEpoch, epoch: null }]);
+        const { requestId } = bridge.admit();
+        const manual = await loop.trigger(requestId, writer.descriptor(), bridge.state());
+        expect(bridge.pending()).toBe(false);
+        assertStatus(manual!.providers);
+        await loop.flush();
+        const saved = JSON.parse(await readFile(timingPath, "utf8"));
+        expect(saved.providers["azure-allocation"]).toMatchObject({ lastAttemptAt, retryAt });
+      } finally {
+        loop.stop();
+        await writer.cleanup();
+      }
+    },
+  );
+
+  test("timing write failure leaves the marker unchanged and restart resets old backoff before publishing", async () => {
+    if (process.platform === "win32" ||
+        (typeof process.getuid === "function" && process.getuid() === 0)) return;
+    const serverId = "c".repeat(64);
+    const oldEpoch = "00000000-0000-4000-8000-000000000011";
+    const oldFingerprint = "a".repeat(64);
+    const lastAttemptAt = Date.now() - 1_000;
+    const { options, fingerprint } = allocationOptions(serverId);
+    const { bridge, writer, changes, snapshots } = await startPersistenceBridge(serverId, oldEpoch);
+    const timingPath = pluginStatePath(serverId);
+    const markerPath = timingPath.replace(/\.json$/, ".azure-scope");
+    await mkdir(path.dirname(timingPath), { recursive: true });
+    await writeFile(timingPath, JSON.stringify({
+      version: 1,
+      allocationEpoch: oldEpoch,
+      providers: { "azure-allocation": {
+        lastAttemptAt, nextAllowedAt: lastAttemptAt + 900_000, failures: 5, retryAt: null,
+      } },
+    }));
+    await writeFile(markerPath, JSON.stringify({ fingerprint: oldFingerprint, epoch: oldEpoch }));
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    let loop = createLoop({ options });
+    try {
+      await chmod(path.dirname(timingPath), 0o500);
+      await loop.tick();
+      await chmod(path.dirname(timingPath), 0o700);
+      expect(JSON.parse(await readFile(markerPath, "utf8"))).toEqual({
+        fingerprint: oldFingerprint, epoch: oldEpoch,
+      });
+      expect(JSON.parse(await readFile(timingPath, "utf8")).allocationEpoch).toBe(oldEpoch);
+      expect(changes).toEqual([{ previous: oldEpoch, epoch: null }]);
+      expect(bridge.state().allocationEpoch).toBeNull();
+      expect(snapshots).toEqual([]);
+      loop.stop();
+
+      loop = createLoop({ options });
+      await loop.tick();
+      await waitFor(() => snapshots.length > 0);
+      await loop.flush();
+      const marker = JSON.parse(await readFile(markerPath, "utf8"));
+      const timing = JSON.parse(await readFile(timingPath, "utf8"));
+      expect(marker.fingerprint).toBe(fingerprint);
+      expect(marker.epoch).not.toBe(oldEpoch);
+      expect(timing.allocationEpoch).toBe(marker.epoch);
+      expect(timing.providers["azure-allocation"]).toMatchObject({
+        failures: 0,
+        nextAllowedAt: lastAttemptAt + 30_000,
+      });
+      expect(changes).toEqual([
+        { previous: oldEpoch, epoch: null },
+        { previous: null, epoch: marker.epoch },
+      ]);
+      expect(bridge.state().allocationEpoch).toBe(marker.epoch);
+    } finally {
+      console.warn = originalWarn;
+      await chmod(path.dirname(timingPath), 0o700).catch(() => undefined);
+      loop.stop();
+      await writer.cleanup();
+    }
+  });
+
+  test("marker write failure exposes no unregistered epoch and restart replaces orphan timing", async () => {
+    const serverId = "d".repeat(64);
+    const oldEpoch = "00000000-0000-4000-8000-000000000012";
+    const lastAttemptAt = Date.now() - 1_000;
+    const { options, fingerprint } = allocationOptions(serverId);
+    const { bridge, writer, changes, snapshots } = await startPersistenceBridge(serverId, oldEpoch);
+    const timingPath = pluginStatePath(serverId);
+    const markerPath = timingPath.replace(/\.json$/, ".azure-scope");
+    await mkdir(path.dirname(timingPath), { recursive: true });
+    await writeFile(timingPath, JSON.stringify({
+      version: 1,
+      allocationEpoch: oldEpoch,
+      providers: { "azure-allocation": {
+        lastAttemptAt, nextAllowedAt: lastAttemptAt + 900_000, failures: 5, retryAt: null,
+      } },
+    }));
+    await rm(markerPath, { recursive: true, force: true });
+    await mkdir(markerPath);
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    let loop = createLoop({ options });
+    try {
+      await loop.tick();
+      const orphanTiming = JSON.parse(await readFile(timingPath, "utf8"));
+      expect(typeof orphanTiming.allocationEpoch).toBe("string");
+      expect(orphanTiming.allocationEpoch).not.toBe(oldEpoch);
+      expect(orphanTiming.providers["azure-allocation"]).toMatchObject({
+        failures: 0,
+        nextAllowedAt: lastAttemptAt + 30_000,
+      });
+      expect(changes).toEqual([{ previous: oldEpoch, epoch: null }]);
+      expect(bridge.state().allocationEpoch).toBeNull();
+      expect(snapshots).toEqual([]);
+      loop.stop();
+
+      // Crash recovery sees orphan timing but no durable marker. It must not
+      // accept that epoch or retain the orphaned scheduler schedule.
+      await rm(markerPath, { recursive: true, force: true });
+      loop = createLoop({ options });
+      await loop.tick();
+      await waitFor(() => snapshots.length > 0);
+      await loop.flush();
+      const marker = JSON.parse(await readFile(markerPath, "utf8"));
+      const timing = JSON.parse(await readFile(timingPath, "utf8"));
+      expect(marker.fingerprint).toBe(fingerprint);
+      expect(marker.epoch).not.toBe(oldEpoch);
+      expect(marker.epoch).not.toBe(orphanTiming.allocationEpoch);
+      expect(timing.allocationEpoch).toBe(marker.epoch);
+      expect(timing.providers["azure-allocation"]).toMatchObject({
+        failures: 0,
+        nextAllowedAt: lastAttemptAt + 30_000,
+      });
+      expect(changes).toEqual([
+        { previous: oldEpoch, epoch: null },
+        { previous: null, epoch: marker.epoch },
+      ]);
+      expect(bridge.state().allocationEpoch).toBe(marker.epoch);
+    } finally {
+      console.warn = originalWarn;
+      await rm(markerPath, { recursive: true, force: true });
+      loop.stop();
+      await writer.cleanup();
+    }
+  });
+
   test("two servers write distinct protected files", async () => {
     const first = "1".repeat(64);
     const second = "2".repeat(64);
@@ -73,6 +330,7 @@ describe("bridge descriptor and discovery", () => {
       serverId: first,
       port: 1111,
       providers: ["openrouter", "opencode-go", "opencode", "openai", "tavily", "exa"],
+      protocol: 2,
     });
     expect(JSON.stringify(parsed)).not.toContain("apiKey");
     expect(JSON.stringify(parsed)).not.toContain("accessToken");

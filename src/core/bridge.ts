@@ -1,21 +1,24 @@
-import type { ProviderKind } from "./types.ts";
+import type { BridgeProviderId, ProviderKind } from "./types.ts";
 
-export type BridgeProviderId =
-  | "openrouter"
-  | "opencode-go"
-  | "opencode"
-  | "openai"
-  | "tavily"
-  | "exa";
+export type { BridgeProviderId } from "./types.ts";
 
 export type BridgeProviderRow = {
   /** Quota provider key: schedule state, descriptor list and selection. */
   id: BridgeProviderId;
   /** OpenCode integration that owns the credential (ADR-029). */
-  integrationId: string;
+  integrationId: string | null;
   connectionId: string;
   kind: ProviderKind;
   label: string;
+};
+
+export const AZURE_OBSERVATION: BridgeProviderRow = {
+  id: "azure", integrationId: null, connectionId: "bridge-azure-foundry", kind: "azure-foundry", label: "Azure Foundry · rate limits",
+};
+export const AZURE_OBSERVED_METERS = ["tokens", "requests"] as const;
+
+export const AZURE_ALLOCATION: BridgeProviderRow = {
+  id: "azure-allocation", integrationId: null, connectionId: "bridge-azure-allocation", kind: "azure-allocation", label: "Azure Foundry · allocation",
 };
 
 /**
@@ -30,11 +33,28 @@ export const BRIDGE_PROVIDERS: readonly BridgeProviderRow[] = [
   { id: "openai", integrationId: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
   { id: "tavily", integrationId: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
   { id: "exa", integrationId: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" },
+  AZURE_OBSERVATION,
+  AZURE_ALLOCATION,
 ];
 
 export const BRIDGE_PROVIDER_IDS: readonly BridgeProviderId[] = BRIDGE_PROVIDERS.map(
   (provider) => provider.id,
 );
+export const LEGACY_BRIDGE_PROVIDER_IDS = BRIDGE_PROVIDER_IDS.filter(
+  (id) => id !== AZURE_OBSERVATION.id && id !== AZURE_ALLOCATION.id,
+);
+export const bridgeProviderIds = (version: 1 | 2): readonly BridgeProviderId[] =>
+  version === 1 ? LEGACY_BRIDGE_PROVIDER_IDS : BRIDGE_PROVIDER_IDS;
+export const hasBridgeProviderSet = (value: unknown, version: 1 | 2): value is BridgeProviderId[] => {
+  const known = bridgeProviderIds(version);
+  return Array.isArray(value) && value.length === known.length && known.every((id) => value.includes(id));
+};
+
+export const isAllocationEpoch = (value: unknown): value is string | null =>
+  value === null || (typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value));
+
+export const POLLED_PROVIDER_IDS = BRIDGE_PROVIDER_IDS.filter((id) => id !== AZURE_OBSERVATION.id);
 
 /** Exa exposes team credits only to a Team Management service key. */
 export const EXA_TEAM_KEY_MESSAGE =
@@ -71,9 +91,9 @@ export const BridgeTiming = {
   staleAfterMs: 600_000,
 } as const;
 
-export const bridgeMinimums = (): Record<BridgeProviderId, number> => {
-  const result = {} as Record<BridgeProviderId, number>;
-  for (const id of BRIDGE_PROVIDER_IDS) result[id] = BridgeTiming.fetchIntervalMs;
+export const bridgeMinimums = (version: 1 | 2 = 2): Partial<Record<BridgeProviderId, number>> => {
+  const result: Partial<Record<BridgeProviderId, number>> = {};
+  for (const id of bridgeProviderIds(version)) result[id] = BridgeTiming.fetchIntervalMs;
   return result;
 };
 

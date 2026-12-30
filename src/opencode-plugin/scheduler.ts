@@ -1,4 +1,6 @@
-import { BRIDGE_PROVIDER_IDS, EVENT_MIN_INTERVAL_MS, RETRY_WAIT_MAX_MS, backoffMs } from "../core/bridge.ts";
+import {
+  AZURE_ALLOCATION, POLLED_PROVIDER_IDS, EVENT_MIN_INTERVAL_MS, RETRY_WAIT_MAX_MS, backoffMs,
+} from "../core/bridge.ts";
 import type { BridgeProviderId, ProviderSnapshot } from "../core/types.ts";
 
 export type PersistedSchedule = {
@@ -11,6 +13,9 @@ export type PersistedSchedule = {
 export type PersistedSchedules = {
   version: 1;
   providers: Partial<Record<BridgeProviderId, PersistedSchedule>>;
+  allocation?: { fingerprint: string; epoch: string };
+  /** In-memory restart hint; timing writer stores a linked allocationEpoch. */
+  allocationRecovery?: boolean;
 };
 
 export type ScheduleReason = "poll" | "manual" | "event";
@@ -97,9 +102,10 @@ export class PluginScheduler {
   }
 
   /** Earliest time any declared provider may attempt another fetch. */
-  earliestDue(now: number): number {
+  earliestDue(now: number, excluded?: BridgeProviderId): number {
     let earliest = Number.POSITIVE_INFINITY;
-    for (const id of BRIDGE_PROVIDER_IDS) {
+    for (const id of POLLED_PROVIDER_IDS) {
+      if (id === excluded) continue;
       const state = this.schedule(id);
       const due = Math.max(
         state.nextAllowedAt,
@@ -109,6 +115,14 @@ export class PluginScheduler {
       earliest = Math.min(earliest, due);
     }
     return Number.isFinite(earliest) ? earliest : now;
+  }
+
+  allocationScopeChanged(): void {
+    const id = AZURE_ALLOCATION.id;
+    const state = this.schedule(id);
+    this.results.delete(id);
+    state.failures = 0;
+    state.nextAllowedAt = state.lastAttemptAt === null ? 0 : state.lastAttemptAt + EVENT_MIN_INTERVAL_MS;
   }
 
   eligible(id: string, now: number, reason: ScheduleReason): boolean {
