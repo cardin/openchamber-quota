@@ -92,20 +92,20 @@ describe("Azure cost and budget", () => {
     const window = result.windows[0]!;
     expect(window).toMatchObject({
       id: "monthly-budget",
-      label: "Monthly budget",
+      label: "Monthly",
       resetAt: "2027-01-01T00:00:00.000Z",
       durationSeconds: 31 * 86_400,
       used: { value: 526.057684, unit: "USD" },
       limit: { value: 800, unit: "USD" },
     });
     expect(window.remainingPercent).toBeCloseTo(34.2427895, 5);
-    expect(result.note).toContain("Azure cost data can lag");
+    expect(result.note).toBe("Azure cost data can lag by 12–24 hours. Recent spending may be missing.");
     expect(JSON.stringify(result)).not.toContain("private-id");
     expect(JSON.stringify(result)).not.toContain("private-budget");
     expect(JSON.stringify(result)).not.toContain("999.99");
   });
 
-  test("renders spend, budget, reset and delayed-billing note in the Azure Foundry row", async () => {
+  test("renders compact spend, budget, reset and header disclosure in the Azure Foundry row", async () => {
     const result = await fetchAzureCostBudget(scope, context(async (url) => ({
       status: 200,
       body: url === budgetUrl
@@ -115,19 +115,55 @@ describe("Azure cost and budget", () => {
     const provider = okEntry(AZURE_COST, result, now);
     const html = renderProvider(provider, DEFAULT_SELECTION, now);
     expect(html).toContain("Azure Foundry");
-    expect(html).toContain("Monthly budget");
-    expect(html).toContain("273.94");
-    expect(html).toContain("800.00");
+    expect(html).toContain('<span class="quota-label">Monthly</span>');
+    expect(html).not.toContain("Monthly budget");
+    expect(html).toContain('<button type="button" class="quota-info-trigger"');
+    expect(html).toContain('aria-label="About Azure cost data"');
+    expect(html).toContain('role="tooltip">Azure cost data can lag by 12–24 hours. Recent spending may be missing.</span>');
+    expect(html).not.toContain("quota-window-status");
+    expect(html).toContain('<span class="quota-value-current">$273.94</span>');
+    expect(html).toContain('<span class="quota-value-limit">$800</span>');
+    expect(html).not.toContain("$800.00");
+    expect(html).toContain('title="$273.94 remaining of $800 monthly budget"');
+    expect(html).toContain('role="img" aria-label="Monthly 34% remaining, $273.94 remaining of $800 monthly budget, Budget resets in 1d 12h"');
     expect(html).toContain("34%");
-    expect(html).toContain("Azure cost data can lag");
-    expect(html).toContain("quota-benchmark");
+    expect(html).toContain('class="quota-benchmark"');
     const used = renderProvider(provider, { ...DEFAULT_SELECTION, quotaDisplay: "used" }, now);
-    expect(used).toContain("526.06");
-    expect(used).toContain("800.00");
+    expect(used).toContain('<span class="quota-value-current">$526.06</span>');
+    expect(used).toContain('<span class="quota-value-limit">$800</span>');
+    expect(used).not.toContain("526.06 / 800.00");
+    expect(used).toContain('title="$526.06 spent of $800 monthly budget"');
+    expect(used).toContain("66% used, $526.06 spent of $800 monthly budget");
     const settings = renderSettingsProviders({
       version: 1, generatedAt: new Date(now).toISOString(), providers: [provider],
     });
     expect(settings).toContain("Azure CLI sign-in");
+    expect(settings).toContain("Based on Azure Cost Management actual costs. Updates may lag by 12–24 hours.");
+  });
+
+  test("keeps cents only when present and respects absolute reset presentation", async () => {
+    const withCents = okEntry(AZURE_COST, {
+      windows: [{
+        id: "monthly-budget", label: "Monthly budget", remainingPercent: 60,
+        resetAt: "2027-01-01T00:00:00.000Z", durationSeconds: 31 * 86_400,
+        used: { value: 40.5, unit: "USD" }, limit: { value: 100.5, unit: "USD" },
+      }],
+      caps: [],
+      balances: [],
+    }, now);
+    const remaining = renderProvider(withCents, DEFAULT_SELECTION, now);
+    expect(remaining).toContain('<span class="quota-label">Monthly</span>');
+    expect(remaining).not.toContain("Monthly budget");
+    expect(remaining).toContain('<span class="quota-value-current">$60</span>');
+    expect(remaining).toContain('<span class="quota-value-limit">$100.50</span>');
+    expect(remaining).toContain('title="$60 remaining of $100.50 monthly budget"');
+    expect(remaining).toContain('title="Budget resets in 1d 12h"');
+
+    const absolute = renderProvider(withCents, { ...DEFAULT_SELECTION, resetTime: "absolute" }, now);
+    expect(absolute).toMatch(/title="Budget resets on [^"]+"/);
+    expect(absolute).not.toContain('title="Budget resets in 1d 12h"');
+    const used = renderProvider(withCents, { ...DEFAULT_SELECTION, quotaDisplay: "used" }, now);
+    expect(used).toContain('title="$40.50 spent of $100.50 monthly budget"');
   });
 
   test("selects unique unfiltered monthly budget across pages and ignores filtered, usage and expired budgets", async () => {
@@ -276,7 +312,10 @@ describe("Azure cost and budget", () => {
     });
     const provider = okEntry(AZURE_COST, result, febNow);
     const html = renderProvider(provider, DEFAULT_SELECTION, febNow);
-    expect(html).toContain("400.00 / 800.00 EUR");
+    expect(html).toContain('<span class="quota-value-current">400</span>');
+    expect(html).toContain('<span class="quota-value-limit">800 EUR</span>');
+    expect(html).not.toContain("400.00 / 800.00 EUR");
+    expect(html).toContain('title="400 EUR remaining of 800 EUR monthly budget"');
   });
 
   test("maps Azure HTTP failures to sanitized actionable errors and preserves Retry-After", async () => {

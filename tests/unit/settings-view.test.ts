@@ -315,6 +315,33 @@ describe("settings provider list", () => {
     expect(renderSelector(snapshot, DEFAULT_SELECTION)).not.toContain("OpenAI");
   });
 
+  test("provider status table explains Azure cost freshness in settings", () => {
+    const html = renderProviderSection({
+      version: 1,
+      generatedAt: "2026-11-23T12:00:00Z",
+      providers: [{
+        connectionId: "bridge-azure-cost",
+        kind: "azure-cost",
+        label: "Azure Foundry",
+        state: "ok",
+        windows: [{
+          id: "monthly-budget",
+          label: "Monthly",
+          remainingPercent: 50,
+          resetAt: "2026-11-24T00:00:00Z",
+          used: { value: 400, unit: "USD" },
+          limit: { value: 800, unit: "USD" },
+        }],
+        caps: [],
+        balances: [],
+        fetchedAt: "2026-11-23T12:00:00Z",
+        refreshing: false,
+      }],
+    });
+    expect(html).toContain("Azure CLI sign-in");
+    expect(html).toContain("Based on Azure Cost Management actual costs. Updates may lag by 12–24 hours.");
+  });
+
   test("provider status table explains setup and shows a bridge notice", () => {
     const snapshot = {
       version: 1 as const,

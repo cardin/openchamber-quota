@@ -53,7 +53,7 @@ If Quotas keeps reporting that the OpenCode plugin is unavailable, check that th
 Azure Foundry shows **month-to-date actual cost against your subscription's monthly cost budget**. With Azure CLI signed in, Quotas discovers the current default subscription automatically; no plugin options or environment variables are required.
 
 - Cost comes from Azure Cost Management, not the budget's delayed `currentSpend`. The unique unfiltered monthly cost budget at subscription scope supplies the cap and currency.
-- The row shows spend vs budget, budget remaining, the monthly reset, and a reminder that Azure billing data can lag. Zero or multiple unfiltered monthly cost budgets are reported as actionable setup messages instead of guessed values.
+- The compact **Monthly** row shows spend vs budget, budget remaining, and the monthly reset. Based on Azure Cost Management actual costs. Updates may lag by 12–24 hours; a subtle info button beside the Azure Foundry header explains that recent spending may be missing. Zero or multiple unfiltered monthly cost budgets are reported as actionable setup messages instead of guessed values.
 - Install Azure CLI on the OpenCode machine, run `az login`, and select the intended subscription/tenant. Reload the plugin or restart OpenCode after changing the CLI default; refreshing Quotas does not recapture it.
 - Grant **Cost Management Reader** at subscription scope (broader **Reader** also works). No role changes are made. An inference API key cannot read cost or budget.
 - Azure inference rate limits and regional quota allocation are not displayed.

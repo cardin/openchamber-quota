@@ -168,6 +168,22 @@ export const formatAmount = (value: number, unit: string): string => {
   return `${value} ${unit}`;
 };
 
+/** Format a monetary number compactly, dropping `.00` only for whole values. */
+export const formatAmountNumber = (value: number): string =>
+  Number.isInteger(value) ? String(value) : value.toFixed(2);
+
+export const formatAmountCompact = (value: number, unit: string): string => {
+  if (unit === "USD") {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  }
+  return `${formatAmountNumber(value)} ${unit}`;
+};
+
 /** Compact age of a sampled reading; never invents a future value. */
 export const formatAge = (iso: string | undefined, nowMs: number): string => {
   if (!iso) return "unknown";

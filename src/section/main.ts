@@ -21,6 +21,7 @@ import { SnapshotController } from "./refresh.ts";
 import { buildStatusSummary } from "./summary.ts";
 import { renderEmpty, renderPanelWarning } from "./view/empty.ts";
 import { renderProvider } from "./view/window.ts";
+import { bindProviderInfoDisclosures } from "./info-disclosure.ts";
 
 const host = connectHost();
 const call = serviceCall(host);
@@ -52,6 +53,7 @@ let warningToast = "";
 let lastHeight = 0;
 const pendingCollapse = new Map<string, boolean>();
 let savingCollapse = false;
+let providerInfoDisclosures: ReturnType<typeof bindProviderInfoDisclosures> | null = null;
 
 const isCollapsed = (id: string): boolean =>
   pendingCollapse.get(id) ?? selection.collapsedProviders?.includes(id) ?? false;
@@ -134,7 +136,7 @@ const reportHeight = (): void => {
   // without inserting a row or moving the sampled bars.
   const bodyBox = body.getBoundingClientRect();
   const bottom = Math.max(bodyBox.bottom, ...Array.from(
-    root.querySelectorAll<HTMLElement>(".quota-warning-tooltip"),
+    root.querySelectorAll<HTMLElement>(".quota-warning-tooltip, .quota-info-tooltip"),
     (tooltip) => tooltip.getBoundingClientRect().bottom,
   ));
   const height = Math.ceil(bottom - bodyBox.top);
@@ -295,14 +297,15 @@ const render = (): void => {
   void syncHeaderControls(panelDetails);
   syncStatusSummary(buildStatusSummary(snapshot, selection, now, approvalRequired));
   const focused = document.activeElement;
-  const warningId = focused?.matches(".quota-warning-trigger") ? focused.id : "";
+  const focusedId = focused?.matches(".quota-warning-trigger, .quota-info-trigger") ? focused.id : "";
   root.innerHTML = `${approvalRequired ? "" : `<button type="button" class="quota-icon-button" data-action="refresh" aria-label="Refresh" title="Refresh">${refreshIcon}</button>`}
   ${headerControl ? "" : renderPanelWarning(panelDetails)}
   ${showUsed ? '<div class="quota-meta">Quota used</div>' : ""}
   ${body}`;
   root.classList.toggle("body-refresh", !headerControl && !approvalRequired);
   root.classList.toggle("header-refresh", headerControl);
-  if (warningId) document.getElementById(warningId)?.focus({ preventScroll: true });
+  providerInfoDisclosures?.sync();
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
   scheduleHeightReport();
 };
 
@@ -314,6 +317,8 @@ if (typeof ResizeObserver === "function") {
 for (const event of ["pointerover", "pointerout", "focusin", "focusout"]) {
   root.addEventListener(event, scheduleHeightReport);
 }
+
+providerInfoDisclosures = bindProviderInfoDisclosures(root, scheduleHeightReport);
 
 document.addEventListener("pointerover", revealRefresh, { passive: true });
 document.documentElement.addEventListener("pointerleave", (event) => {
@@ -356,6 +361,8 @@ root.addEventListener("click", (event) => {
 window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
   disposed = true;
+  providerInfoDisclosures?.destroy();
+  providerInfoDisclosures = null;
   controller?.stop();
   if (resetTimer !== null) clearTimeout(resetTimer);
   resetTimer = null;

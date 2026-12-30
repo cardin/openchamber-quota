@@ -1,4 +1,11 @@
-import type { Balance, Cap, DisplaySelection, ProviderSnapshot, QuotaWindow } from "../../core/types.ts";
+import type {
+  Balance,
+  Cap,
+  DisplaySelection,
+  ProviderKind,
+  ProviderSnapshot,
+  QuotaWindow,
+} from "../../core/types.ts";
 import {
   benchmarkPercent,
   capRemaining,
@@ -6,6 +13,8 @@ import {
   effectiveResetAt,
   formatAge,
   formatAmount,
+  formatAmountCompact,
+  formatAmountNumber,
   formatRelativeShort,
   formatReset,
   formatResetShort,
@@ -20,6 +29,62 @@ import { escapeAttr, escapeHtml } from "./html.ts";
 import { renderWarning } from "./warning.ts";
 
 const label = (value: string): string => escapeHtml(value);
+
+const renderProviderInfo = (provider: ProviderSnapshot): string => {
+  if (!provider.note) return "";
+  const rawId = `quota-info-${provider.connectionId.replace(/[%\s]/g, encodeURIComponent)}`;
+  const triggerId = escapeAttr(rawId);
+  const tooltipId = escapeAttr(`${rawId}-details`);
+  const accessibleName = provider.kind === "azure-cost"
+    ? "About Azure cost data"
+    : `About ${provider.label} data`;
+  return `<button type="button" class="quota-info-trigger" id="${triggerId}" data-provider="${escapeAttr(provider.connectionId)}" aria-label="${escapeAttr(accessibleName)}" aria-describedby="${tooltipId}">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7h.01"/>
+    </svg>
+  </button><span class="quota-info-tooltip" id="${tooltipId}" role="tooltip">${label(provider.note)}</span>`;
+};
+
+const displayWindowLabel = (window: QuotaWindow, providerKind?: ProviderKind): string =>
+  providerKind === "azure-cost" && window.id === "monthly-budget" ? "Monthly" : window.label;
+
+const windowAmount = (
+  window: QuotaWindow,
+  showUsed: boolean,
+): { plain: string; current: string; limit: string; description: string } | undefined => {
+  const rawLimit = window.limit;
+  const rawUsed = window.used;
+  if (!rawLimit || !rawUsed) return undefined;
+  const value = showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value);
+  const unit = rawLimit.unit;
+  const currency = /^[A-Z]{3}$/.test(unit);
+  let current: string;
+  let limit: string;
+  let currentFull: string;
+  let limitFull: string;
+  if (currency && unit === "USD") {
+    current = formatAmountCompact(value, unit);
+    limit = formatAmountCompact(rawLimit.value, unit);
+    currentFull = current;
+    limitFull = limit;
+  } else if (currency) {
+    current = formatAmountNumber(value);
+    limit = `${formatAmountNumber(rawLimit.value)} ${unit}`;
+    currentFull = `${current} ${unit}`;
+    limitFull = limit;
+  } else {
+    const suffix = window.label.toLowerCase().includes(unit.toLowerCase()) ? "" : ` ${unit}`;
+    current = String(value);
+    limit = `${String(rawLimit.value)}${suffix}`;
+    currentFull = current;
+    limitFull = limit;
+  }
+  const action = showUsed ? (currency ? "spent" : "used") : "remaining";
+  const description = window.id === "monthly-budget"
+    ? `${currentFull} ${showUsed ? "spent" : "remaining"} of ${limitFull} monthly budget`
+    : `${currentFull} ${action} of ${limitFull}`;
+  return { plain: `${current} / ${limit}`, current, limit, description };
+};
 
 const providerTitle = (
   provider: ProviderSnapshot,
@@ -53,12 +118,14 @@ export const renderWindow = (
   historical = false,
   providerId = "",
   providerWindows: readonly QuotaWindow[] = [],
+  providerKind?: ProviderKind,
 ): string => {
+  const windowLabel = displayWindowLabel(window, providerKind);
   const issue = windowIssue(window, historical);
   if (issue) {
     return `<div class="quota-row quota-row-window quota-window-error" data-window="${escapeAttr(window.id)}">
-      <span class="quota-label">${label(window.label)}</span>
-      ${renderWarning(`window-${providerId}:${window.id}`, `${window.label} quota warning`, issue)}
+      <span class="quota-label">${label(windowLabel)}</span>
+      ${renderWarning(`window-${providerId}:${window.id}`, `${windowLabel} quota warning`, issue)}
     </div>`;
   }
   const resetAt = effectiveResetAt(window, providerWindows) ?? window.resetAt;
@@ -67,29 +134,21 @@ export const renderWindow = (
   const mode = selection.quotaDisplay;
   const showUsed = mode === "used";
   const percent = showUsed ? 100 - remaining : remaining;
-  const rawLimit = window.limit;
-  const rawUsed = window.used;
-  const rawValue = rawLimit && rawUsed && /^[A-Z]{3}$/.test(rawLimit.unit)
-    ? rawLimit.unit === "USD"
-      ? `${formatAmount(showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value), "USD")} / ${formatAmount(rawLimit.value, "USD")}`
-      : `${(showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value)).toFixed(2)} / ${rawLimit.value.toFixed(2)} ${rawLimit.unit}`
-    : rawLimit && rawUsed
-      ? `${showUsed ? rawUsed.value : Math.max(0, rawLimit.value - rawUsed.value)} / ${rawLimit.value}${
-          window.label.toLowerCase().includes(rawLimit.unit.toLowerCase())
-            ? ""
-            : ` ${rawLimit.unit}`
-        }`
-      : `${percent.toFixed(0)}%`;
+  const amount = windowAmount(window, showUsed);
+  const rawValue = amount?.plain ?? `${percent.toFixed(0)}%`;
+  const valueMarkup = amount
+    ? `<span class="quota-value" title="${escapeAttr(amount.description)}"><span class="quota-value-current">${escapeHtml(amount.current)}</span><span class="quota-value-separator"> / </span><span class="quota-value-limit">${escapeHtml(amount.limit)}</span></span>`
+    : `<span class="quota-value">${escapeHtml(`${percent.toFixed(0)}%`)}</span>`;
 
   if (expired || historical) {
     const resetNote = expired ? "The reset time has passed." : "";
     return `
     <div class="quota-row quota-row-line quota-row-window quota-historical" data-window="${escapeAttr(window.id)}" data-historical="true">
-      <span class="quota-label">${label(window.label)}</span>
-      <div class="quota-bar" role="img" aria-label="${escapeAttr(window.label)} last sampled ${escapeAttr(percent.toFixed(0))}% ${mode}${expired ? `. ${resetNote}` : ""}">
+      <span class="quota-label">${label(windowLabel)}</span>
+      <div class="quota-bar" role="img" aria-label="${escapeAttr(windowLabel)} last sampled ${escapeAttr(percent.toFixed(0))}% ${mode}${expired ? `. ${resetNote}` : ""}">
         <span class="quota-fill" style="width:${percent.toFixed(2)}%"></span>
       </div>
-      <span class="quota-value">${escapeHtml(rawValue)}</span>
+      ${valueMarkup}
       <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${expired ? "past" : ""}</span>
     </div>`;
   }
@@ -99,19 +158,27 @@ export const renderWindow = (
   const displayBenchmark = showUsed && benchmark !== null ? 100 - benchmark : benchmark;
   const shortReset = formatResetShort(resetAt!, selection.resetTime, now);
   const fullReset = formatReset(resetAt!, selection.resetTime, now);
+  const resetDescription = window.id === "monthly-budget"
+    ? selection.resetTime === "absolute"
+      ? `Budget resets on ${fullReset}`
+      : `Budget resets ${fullReset}`
+    : `resets ${fullReset}`;
+  const barLabel = `${windowLabel} ${percent.toFixed(0)}% ${mode}${
+    amount ? `, ${amount.description}` : ""
+  }, ${resetDescription}`;
   const benchmarkMark =
     displayBenchmark === null
       ? ""
       : `<span class="quota-benchmark" style="left:${displayBenchmark.toFixed(2)}%" title="Even-use benchmark ${displayBenchmark.toFixed(0)}% ${mode}"></span>`;
   return `
     <div class="quota-row quota-row-line quota-row-window" data-window="${escapeAttr(window.id)}">
-      <span class="quota-label">${label(window.label)}</span>
-      <div class="quota-bar ${stateClass(state)}" role="img" aria-label="${escapeAttr(window.label)} ${percent.toFixed(0)}% ${mode}, resets ${escapeAttr(fullReset)}">
+      <span class="quota-label">${label(windowLabel)}</span>
+      <div class="quota-bar ${stateClass(state)}" role="img" aria-label="${escapeAttr(barLabel)}">
         <span class="quota-fill" style="width:${percent.toFixed(2)}%"></span>
         ${benchmarkMark}
       </div>
-      <span class="quota-value">${escapeHtml(rawValue)}</span>
-      <span class="quota-reset" title="resets ${escapeAttr(fullReset)}">${escapeHtml(shortReset)}</span>
+      ${valueMarkup}
+      <span class="quota-reset" title="${escapeAttr(resetDescription)}">${escapeHtml(shortReset)}</span>
     </div>`;
 };
 
@@ -147,8 +214,10 @@ const collapsedWindowRow = (
   now: number,
   historical: boolean,
   providerWindows: readonly QuotaWindow[] = [],
+  providerKind?: ProviderKind,
   sampleAge = "",
 ): string => {
+  const windowLabel = displayWindowLabel(window, providerKind);
   const resetAt = effectiveResetAt(window, providerWindows) ?? window.resetAt;
   const expired = isWindowExpired({ resetAt }, now);
   const percent = selection.quotaDisplay === "used"
@@ -160,8 +229,8 @@ const collapsedWindowRow = (
   const summary = expired || historical
     ? "last sampled"
     : resetAt ? `resets ${formatReset(resetAt, selection.resetTime, now)}` : "no reset";
-  return `<span class="quota-provider-summary${expired || historical ? " quota-historical" : ""}" data-collapsed-window="${escapeAttr(window.id)}" title="${escapeAttr(window.label)} ${percent.toFixed(0)}% ${selection.quotaDisplay}, ${escapeAttr(summary)}${sampleAge ? `. ${escapeAttr(sampleAge)}` : ""}">
-    <span class="quota-label">${label(window.label)}</span>
+  return `<span class="quota-provider-summary${expired || historical ? " quota-historical" : ""}" data-collapsed-window="${escapeAttr(window.id)}" title="${escapeAttr(windowLabel)} ${percent.toFixed(0)}% ${selection.quotaDisplay}, ${escapeAttr(summary)}${sampleAge ? `. ${escapeAttr(sampleAge)}` : ""}">
+    <span class="quota-label">${label(windowLabel)}</span>
     <span class="quota-value">${percent.toFixed(0)}%</span>
     <span class="quota-reset">${escapeHtml(reset)}</span>
   </span>`;
@@ -202,7 +271,7 @@ export const collapsedSummary = (
       chosen = usable.find((window) => collapsedItemMode("window", window.id) === mode);
     }
     chosen ??= usable[0];
-    if (chosen) return collapsedWindowRow(chosen, selection, now, historical, provider.windows);
+    if (chosen) return collapsedWindowRow(chosen, selection, now, historical, provider.windows, provider.kind);
   }
 
   const cap = selectedCap ?? (selectedBalance ? undefined : provider.caps[0]);
@@ -258,9 +327,10 @@ export const renderProvider = (
   const warning = details.length
     ? renderWarning(`provider-${provider.connectionId}`, `${provider.label} quota warning`, details.join("\n"))
     : "";
+  const info = renderProviderInfo(provider);
   const sectionId = `quota-provider-${provider.connectionId}`;
   const open = (content: string, summary = ""): string => `<section class="quota-provider" id="${escapeAttr(sectionId)}" data-provider="${escapeAttr(provider.connectionId)}">
-    <div class="quota-provider-heading">${providerTitle(provider, collapsed, summary)}${warning}</div>
+    <div class="quota-provider-heading">${providerTitle(provider, collapsed, summary)}${info}${warning}</div>
     ${content}
   </section>`;
 
@@ -282,7 +352,7 @@ export const renderProvider = (
 
   const windows = provider.windows.length
     ? `<div class="quota-window-rows">${provider.windows
-        .map((window) => renderWindow(window, selection, now, historical, provider.connectionId, provider.windows))
+        .map((window) => renderWindow(window, selection, now, historical, provider.connectionId, provider.windows, provider.kind))
         .join("")}</div>`
     : "";
   const ageNotice = !historical && sampleAge &&
@@ -293,14 +363,9 @@ export const renderProvider = (
     : "";
   const caps = provider.caps.map((cap) => renderCap(cap, selection.quotaDisplay)).join("");
   const balances = visibleBalances(provider.balances).map(renderBalance).join("");
-  const note = provider.note
-    ? `<div class="quota-row quota-row-line quota-window-status" role="status">
-        <span class="quota-status-text">${label(provider.note)}</span>
-      </div>`
-    : "";
   const empty =
-    !windows && !caps && !balances && !warning && !note
+    !windows && !caps && !balances && !warning
       ? `<div class="quota-empty">No quota windows reported.</div>`
       : "";
-  return open(`${windows}${caps}${balances}${note}${ageNotice}${empty}`);
+  return open(`${windows}${caps}${balances}${ageNotice}${empty}`);
 };

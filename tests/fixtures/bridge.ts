@@ -67,13 +67,13 @@ export const bridgeProviderFixture = (
       label: row.label,
       state: "ok",
       windows: [{
-        id: "monthly-budget", label: "Monthly budget", remainingPercent: 50,
+        id: "monthly-budget", label: "Monthly", remainingPercent: 50,
         resetAt: RESET, durationSeconds: 30 * 86_400,
         used: { value: 400, unit: "USD" }, limit: { value: 800, unit: "USD" },
       }],
       caps: [],
       balances: [],
-      note: "Azure cost data can lag; recent usage may be missing and budget left may be overstated.",
+      note: "Azure cost data can lag by 12–24 hours. Recent spending may be missing.",
       fetchedAt: new Date(NOW).toISOString(),
       refreshing: false,
     };

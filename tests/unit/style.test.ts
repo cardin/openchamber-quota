@@ -46,6 +46,25 @@ describe("panel style contract", () => {
     expect(css).toContain(".quota-warning-trigger:is(:hover, :focus) + .quota-warning-tooltip");
   });
 
+  test("window rows keep a flexible bar column and wrap the trailing reset before overlap", () => {
+    expect(css).toMatch(/\.quota-window-rows \.quota-row-window \{[^}]*display: flex;[^}]*flex-wrap: wrap;/);
+    expect(css).toMatch(/\.quota-window-rows \.quota-row-window > \.quota-bar \{[^}]*flex: 1 1 40px;[^}]*min-width: 40px;/);
+    expect(css).toMatch(/\.quota-window-rows \.quota-row-window > \.quota-label \{[^}]*flex: 0 0 auto;/);
+    expect(css).toMatch(/\.quota-window-rows \.quota-row-window > \.quota-reset \{[^}]*margin-left: auto;/);
+    expect(css).toMatch(/\.quota-value-current \{[^}]*color: var\(--oc-fg, inherit\);/);
+    expect(css).toMatch(/\.quota-value-limit[^{]*\{[^}]*color: var\(--oc-muted, inherit\);/);
+    expect(css).toMatch(/\.quota-row-line \.quota-value \{[^}]*font-variant-numeric: tabular-nums;/);
+  });
+
+  test("provider note info triggers have a 24px hit target and an accessible tooltip", () => {
+    expect(css).toMatch(/\.quota-info-trigger \{[^}]*width: 24px;[^}]*height: 24px;[^}]*min-width: 24px;[^}]*min-height: 24px;/);
+    expect(css).toMatch(/\.quota-info-tooltip \{[^}]*position: absolute;[^}]*top: 100%;[^}]*right: 0;/);
+    expect(css).toContain(".quota-info-trigger:not([data-dismissed=\"true\"]):hover + .quota-info-tooltip");
+    expect(css).toContain(".quota-info-trigger:not([data-dismissed=\"true\"]):focus-visible + .quota-info-tooltip");
+    expect(css).toContain(".quota-info-trigger[data-open=\"true\"] + .quota-info-tooltip");
+    expect(css).toContain(".quota-info-trigger[data-dismissed=\"true\"] + .quota-info-tooltip { display: none; }");
+  });
+
   test("the panel refresh fallback stays hidden until hover or keyboard focus", () => {
     expect(css).toMatch(/quota-icon-button \{[^}]*opacity: 0;[^}]*pointer-events: none/);
     expect(css).toMatch(/#root:not\(\.header-refresh\):hover \.quota-icon-button,[\s\S]*quota-icon-button:focus-visible \{[^}]*opacity: 1;[^}]*pointer-events: auto/);
