@@ -77,7 +77,7 @@ const allocationOptions = (serverId: string) => {
   return { options, fingerprint };
 };
 
-const startPersistenceBridge = async (serverId: string, initialEpoch: string) => {
+const startPersistenceBridge = async (serverId: string, initialEpoch: string | null) => {
   const bridge = new BridgeService({ serverId });
   bridge.restoreAllocationEpoch(initialEpoch);
   const changes: Array<{ previous: string | null; epoch: string | null }> = [];
@@ -158,10 +158,10 @@ describe("bridge descriptor and discovery", () => {
         fingerprint: "d".repeat(64), epoch: oldEpoch,
       }));
       await writer.publish();
-      const loop = createLoop({ options: {
+      const loop = await createLoop({ options: {
         bridgeServerId: serverId,
         ...(configuration === "incomplete" ? { azureQuotaRegion: "eastus2" } : {}),
-      } });
+      } }, undefined, undefined, { env: {} });
       try {
         await loop.tick();
         const assertStatus = (providers: BridgeSnapshot["providers"]) => {
@@ -211,7 +211,7 @@ describe("bridge descriptor and discovery", () => {
     await writeFile(markerPath, JSON.stringify({ fingerprint: oldFingerprint, epoch: oldEpoch }));
     const originalWarn = console.warn;
     console.warn = () => {};
-    let loop = createLoop({ options });
+    let loop = await createLoop({ options });
     try {
       await chmod(path.dirname(timingPath), 0o500);
       await loop.tick();
@@ -225,7 +225,7 @@ describe("bridge descriptor and discovery", () => {
       expect(snapshots).toEqual([]);
       loop.stop();
 
-      loop = createLoop({ options });
+      loop = await createLoop({ options });
       await loop.tick();
       await waitFor(() => snapshots.length > 0);
       await loop.flush();
@@ -271,7 +271,7 @@ describe("bridge descriptor and discovery", () => {
     await mkdir(markerPath);
     const originalWarn = console.warn;
     console.warn = () => {};
-    let loop = createLoop({ options });
+    let loop = await createLoop({ options });
     try {
       await loop.tick();
       const orphanTiming = JSON.parse(await readFile(timingPath, "utf8"));
@@ -289,7 +289,7 @@ describe("bridge descriptor and discovery", () => {
       // Crash recovery sees orphan timing but no durable marker. It must not
       // accept that epoch or retain the orphaned scheduler schedule.
       await rm(markerPath, { recursive: true, force: true });
-      loop = createLoop({ options });
+      loop = await createLoop({ options });
       await loop.tick();
       await waitFor(() => snapshots.length > 0);
       await loop.flush();
@@ -313,6 +313,63 @@ describe("bridge descriptor and discovery", () => {
       await rm(markerPath, { recursive: true, force: true });
       loop.stop();
       await writer.cleanup();
+    }
+  });
+
+  test("environment opt-in with a switched CLI default subscription invalidates persisted allocation scope", async () => {
+    const serverId = "e".repeat(64);
+    const firstSubscription = "20000000-0000-4000-8000-000000000011";
+    const secondSubscription = "20000000-0000-4000-8000-000000000012";
+    const meter = "OpenAI.GlobalStandard.gpt-4o";
+    const env = { AZURE_QUOTA_REGION: "eastus2", AZURE_QUOTA_METERS: meter };
+    const { bridge, writer, changes, snapshots } = await startPersistenceBridge(serverId, null);
+    const timingPath = pluginStatePath(serverId);
+    const markerPath = timingPath.replace(/\.json$/, ".azure-scope");
+    let currentDefault = firstSubscription;
+    let cliCalls = 0;
+    const run = async (command: string, args: string[]) => {
+      expect(command).toBe("az");
+      expect(args).toEqual(["account", "show", "--query", "id", "--output", "tsv", "--only-show-errors"]);
+      cliCalls++;
+      return `${currentDefault}\n`;
+    };
+    let loop = await createLoop({ options: { bridgeServerId: serverId } }, undefined, undefined, { env, run });
+    try {
+      await loop.tick();
+      await waitFor(() => snapshots.length === 1);
+      await loop.flush();
+      const firstMarker = JSON.parse(await readFile(markerPath, "utf8"));
+      const firstTiming = JSON.parse(await readFile(timingPath, "utf8"));
+      expect(cliCalls).toBe(1);
+      expect(firstTiming.allocationEpoch).toBe(firstMarker.epoch);
+      expect(changes).toEqual([{ previous: null, epoch: firstMarker.epoch }]);
+      expect(bridge.state().allocationEpoch).toBe(firstMarker.epoch);
+      loop.stop();
+
+      currentDefault = secondSubscription;
+      loop = await createLoop({ options: { bridgeServerId: serverId } }, undefined, undefined, { env, run });
+      await loop.tick();
+      await waitFor(() => snapshots.length > 1);
+      await loop.flush();
+      const secondMarker = JSON.parse(await readFile(markerPath, "utf8"));
+      const secondTiming = JSON.parse(await readFile(timingPath, "utf8"));
+      expect(cliCalls).toBe(2);
+      expect(secondMarker.fingerprint).not.toBe(firstMarker.fingerprint);
+      expect(secondMarker.epoch).not.toBe(firstMarker.epoch);
+      expect(secondTiming.allocationEpoch).toBe(secondMarker.epoch);
+      expect(changes).toEqual([
+        { previous: null, epoch: firstMarker.epoch },
+        { previous: firstMarker.epoch, epoch: null },
+        { previous: null, epoch: secondMarker.epoch },
+      ]);
+      expect(bridge.state().allocationEpoch).toBe(secondMarker.epoch);
+      expect(JSON.stringify(snapshots.at(-1))).not.toContain(firstSubscription);
+      expect(JSON.stringify(snapshots.at(-1))).not.toContain(secondSubscription);
+    } finally {
+      loop.stop();
+      await writer.cleanup();
+      await rm(markerPath, { recursive: true, force: true });
+      await rm(timingPath, { recursive: true, force: true });
     }
   });
 

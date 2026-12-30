@@ -26,7 +26,12 @@ import { resolveSelectedCredentials } from "./credentials.ts";
 import type { CredentialOutcome, OpenCodeIntegration } from "./credentials.ts";
 import { observeAzure } from "./azure-observation.ts";
 import type { AzureSessionHooks, ObservedAzureQuota } from "./azure-observation.ts";
-import { allocationScope, allocationScopeFingerprint, fetchAzureAllocation } from "../providers/azure-allocation.ts";
+import {
+  allocationScopeFingerprint,
+  fetchAzureAllocation,
+  resolveAllocationScope,
+} from "../providers/azure-allocation.ts";
+import type { AllocationResolutionOptions } from "../providers/azure-allocation.ts";
 import { assertAdapterResult } from "../providers/validate.ts";
 
 type Transport = (url: string, options: HttpOptions) => Promise<HttpResult>;
@@ -882,11 +887,12 @@ type PluginContext = {
 const optionString = (value: unknown): string | undefined =>
   typeof value === "string" && value.length > 0 ? value : undefined;
 
-export const createLoop = (
+export const createLoop = async (
   context: PluginContext,
   lock?: CoordinatorLock,
   observation?: () => ProviderSnapshot | undefined,
-): BridgeLoop => {
+  allocationResolution: AllocationResolutionOptions = {},
+): Promise<BridgeLoop> => {
   const preferred = optionString(context.options?.bridgeServerId);
   let serverId: string | null = null;
   let scheduleWrites = Promise.resolve();
@@ -894,8 +900,9 @@ export const createLoop = (
   let allocation: LoopDeps["azureAllocation"];
   let allocationFingerprint: string | undefined;
   try {
-    const scope = allocationScope(context.options);
-    if (scope) {
+    const resolved = await resolveAllocationScope(context.options, allocationResolution);
+    if (resolved.kind === "ready") {
+      const scope = resolved.scope;
       allocationFingerprint = allocationScopeFingerprint(scope);
       allocation = async (adapterContext) => {
         try {
@@ -906,6 +913,8 @@ export const createLoop = (
           return errorEntry(AZURE_ALLOCATION, toProviderError(error));
         }
       };
+    } else if (resolved.kind === "invalid") {
+      allocation = errorEntry(AZURE_ALLOCATION, toProviderError(resolved.error));
     }
   } catch (error) {
     allocation = errorEntry(AZURE_ALLOCATION, toProviderError(error));
@@ -1007,6 +1016,7 @@ const plugin = {
     let loop: BridgeLoop | null = null;
     let observedServer: string | undefined;
     let initialObservation: ObservedAzureQuota | undefined;
+    const lifecycle = new AbortController();
     if (typeof ctx.session?.hook === "function") {
       try {
         await observeAzure(ctx.session, (observed) => {
@@ -1041,8 +1051,10 @@ const plugin = {
         }
         lock = acquired;
         const bound = serverId;
-        loop = createLoop({ ...ctx, options: { ...ctx.options, bridgeServerId: serverId } },
-          lock, () => observedByServer.get(bound)?.sample);
+        const created = await createLoop({ ...ctx, options: { ...ctx.options, bridgeServerId: serverId } },
+          lock, () => observedByServer.get(bound)?.sample, { signal: lifecycle.signal });
+        if (stopped) return;
+        loop = created;
         loop.start();
       } finally {
         finding = false;
@@ -1071,6 +1083,7 @@ const plugin = {
     }
     return () => {
       stopped = true;
+      lifecycle.abort();
       events.abort();
       clearInterval(timer);
       clearInterval(beat);
