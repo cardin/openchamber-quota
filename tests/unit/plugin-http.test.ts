@@ -109,20 +109,65 @@ describe("plugin HTTP transport", () => {
     });
   });
 
+  test("parses all four Cost Management throttle headers on 429 and ignores malformed values", async () => {
+    const cases = [
+      ["x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "60", 60_000],
+      ["x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after", "90", 90_000],
+      ["x-ms-ratelimit-microsoft.costmanagement-entity-retry-after", "Thu, 31 Dec 2026 12:34:56 GMT", "date"],
+      ["x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after", "120", 120_000],
+    ] as const;
+    for (const [header, value, expected] of cases) {
+      const before = Date.now();
+      fakeFetch(async () => new Response("slow", {
+        status: 429,
+        headers: { [header]: value },
+      }));
+      const error = await requestJson("https://management.azure.com/cost").catch((cause) => cause);
+      expect(error).toBeInstanceOf(HttpError);
+      expect(error).toMatchObject({ code: "rate_limited", status: 429, message: "Rate limited." });
+      if (expected === "date") {
+        expect(error.retryAt).toBe("2026-12-31T12:34:56.000Z");
+      } else {
+        const retry = Date.parse(error.retryAt);
+        expect(retry).toBeGreaterThanOrEqual(before + expected);
+        expect(retry).toBeLessThanOrEqual(Date.now() + expected);
+      }
+      expect(JSON.stringify(error)).not.toContain(header);
+      expect(error.message).toBe("Rate limited.");
+    }
+
+    fakeFetch(async () => new Response("slow", {
+      status: 429,
+      headers: {
+        "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after": "not-a-date",
+        "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after": "150",
+      },
+    }));
+    const mixedBefore = Date.now();
+    const mixed = await requestJson("https://management.azure.com/cost").catch((cause) => cause);
+    const mixedRetry = Date.parse(mixed.retryAt);
+    expect(mixedRetry).toBeGreaterThanOrEqual(mixedBefore + 150_000);
+    expect(mixedRetry).toBeLessThanOrEqual(Date.now() + 150_000);
+    expect(mixed.message).toBe("Rate limited.");
+  });
+
   test("honors the latest standard or Azure throttle header and retryable 503 headers", async () => {
     fakeFetch(async () => new Response("slow", {
       status: 429,
       headers: {
         "retry-after": "60",
         "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "30",
+        "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after": "90",
+        "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after": "45",
+        "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after": "150",
         "x-ms-ratelimit-microsoft.consumption-retry-after": "120",
       },
     }));
     const before = Date.now();
     const latest = await requestJson("https://example.com/quota").catch((cause) => cause);
     const retry = Date.parse(latest.retryAt);
-    expect(retry).toBeGreaterThanOrEqual(before + 120_000);
-    expect(retry).toBeLessThanOrEqual(Date.now() + 120_000);
+    expect(retry).toBeGreaterThanOrEqual(before + 150_000);
+    expect(retry).toBeLessThanOrEqual(Date.now() + 150_000);
 
     fakeFetch(async () => new Response("unavailable", {
       status: 503,
@@ -134,6 +179,26 @@ describe("plugin HTTP transport", () => {
     const retryAt = Date.parse(limited.retryAt);
     expect(retryAt).toBeGreaterThanOrEqual(unavailableBefore + 45_000);
     expect(retryAt).toBeLessThanOrEqual(Date.now() + 45_000);
+
+    for (const header of [
+      "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after",
+      "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+      "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
+      "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after",
+    ] as const) {
+      fakeFetch(async () => new Response("unavailable", { status: 503, headers: { [header]: "30" } }));
+      const started = Date.now();
+      const result = await requestJson("https://example.com/quota").catch((cause) => cause);
+      expect(result).toMatchObject({
+        code: "rate_limited",
+        status: 503,
+        message: "The provider is temporarily unavailable.",
+      });
+      const parsed = Date.parse(result.retryAt);
+      expect(parsed).toBeGreaterThanOrEqual(started + 30_000);
+      expect(parsed).toBeLessThanOrEqual(Date.now() + 30_000);
+      expect(JSON.stringify(result)).not.toContain(header);
+    }
   });
 
   test("rejects an oversized body and invalid JSON", async () => {

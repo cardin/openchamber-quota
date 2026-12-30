@@ -11,6 +11,8 @@ const BUDGETS_API_VERSION = "2023-05-01";
 const MAX_PAGES = 8;
 const MAX_BYTES = 512 * 1024;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** Stable app identity sent as ClientType so Azure does not use its shared empty-ClientType pool. */
+export const AZURE_CLIENT_TYPE = "openchamber-quota";
 export const COST_NOTE =
   "Azure cost data can lag by 12–24 hours. Recent spending may be missing.";
 
@@ -289,7 +291,11 @@ export const fetchAzureCostBudget = async (
   getToken: (scope: AzureCostScope, context: AdapterContext) => Promise<string> = getAzureArmToken,
 ): Promise<AdapterResult> => {
   const token = await getToken(scope, context);
-  const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+    ClientType: AZURE_CLIENT_TYPE,
+  };
   const budgetsBase = new URL(
     `${ARM_ORIGIN}/subscriptions/${scope.subscriptionId}/providers/Microsoft.Consumption/budgets?api-version=${BUDGETS_API_VERSION}`,
   );
