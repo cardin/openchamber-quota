@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   AZURE_COST, LEGACY_BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming,
   bridgeProviderIds, bridgeRowsForIntegration, hasBridgeProviderSet, isAllocationEpoch,
+  providerFetchIntervalMs,
 } from "../core/bridge.ts";
 import { pluginStatePath } from "../core/bridge-path.ts";
 import { bridgeWaitingMessage, notConfiguredEntry } from "../core/snapshot-merge.ts";
@@ -175,19 +176,18 @@ export class BridgeLoop {
   }
 
   /**
-   * Poll at the earliest provider due time, capped at the normal interval.
-   * A delayed first bind therefore does not push the next eligible fetch a
-   * full five minutes past its own floor.
+   * Poll at the earliest provider due time. Each provider's own interval and
+   * Retry-After decide its due time; a delayed first bind therefore does not
+   * push the next eligible fetch past its own floor.
    */
   private scheduleNextCycle(): void {
     if (this.stopped || !this.bound) return;
     if (this.cycleDeadlineTimer !== null) return;
     if (this.scheduleTimer !== null) clearTimeout(this.scheduleTimer);
     const now = this.now();
-    const interval = this.deps.intervalMs ?? BridgeTiming.fetchIntervalMs;
     const costEnabled = this.lastState?.version === 3 && typeof this.deps.azureCost === "function";
     const due = this.scheduler.earliestDue(now, costEnabled ? undefined : AZURE_COST.id);
-    const delay = Math.max(1, Math.min(interval, due - now));
+    const delay = Math.max(1, due - now);
     this.scheduleTimer = setTimeout(() => {
       this.scheduleTimer = null;
       void this.trigger(null).catch(() => undefined);
@@ -244,7 +244,7 @@ export class BridgeLoop {
         this.cyclePromise = null;
         this.scheduler.reset();
         this.scheduler.importState(schedules);
-        this.scheduler.clampNextAllowed(BridgeTiming.fetchIntervalMs);
+        this.scheduler.clampNextAllowed();
         this.prepareAllocation(
           discovery.state.version,
           schedules?.allocation,
@@ -592,7 +592,7 @@ export class BridgeLoop {
             // delayed by, or clear, a Retry-After from a previous attempt.
             return azureCost ?? notConfiguredEntry(row);
           }
-          const minimum = this.lastState?.providerMinimums?.[row.id] ?? BridgeTiming.fetchIntervalMs;
+          const minimum = this.lastState?.providerMinimums?.[row.id] ?? providerFetchIntervalMs(row.id);
             const joined = this.scheduler.isInFlight(row.id);
             const timeout = () => errorEntry(row, {
               code: "timeout",

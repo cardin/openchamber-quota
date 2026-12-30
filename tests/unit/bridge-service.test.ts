@@ -9,9 +9,12 @@ import { handleRequest } from "../../src/service/routes.ts";
 import type { RouteDeps, RouteRequest } from "../../src/service/routes.ts";
 import { bridgeProviderFixture, bridgeProviders, bridgeSnapshotFixture } from "../fixtures/bridge.ts";
 import { NOW } from "../fixtures/provider.ts";
-import { BRIDGE_PROVIDER_IDS, LEGACY_BRIDGE_PROVIDER_IDS, LEGACY_PROTOCOL2_PROVIDER_IDS } from "../../src/core/bridge.ts";
+import {
+  AZURE_COST_FETCH_INTERVAL_MS, AZURE_COST_STALE_AFTER_MS, BRIDGE_PROVIDER_IDS,
+  LEGACY_BRIDGE_PROVIDER_IDS, LEGACY_PROTOCOL2_PROVIDER_IDS,
+} from "../../src/core/bridge.ts";
 import type { Snapshot } from "../../src/core/types.ts";
-import { bridgeWaitingMessage } from "../../src/core/snapshot-merge.ts";
+import { bridgeUnavailableMessage, bridgeWaitingMessage } from "../../src/core/snapshot-merge.ts";
 
 const serverId = "b".repeat(64);
 
@@ -64,7 +67,15 @@ describe("bridge service", () => {
       const v2 = await handleRequest(deps, request("GET", "/bridge/state?version=2", undefined, "bridge-token"));
       expect(v2.body).toMatchObject({ version: 2, providers: [...LEGACY_PROTOCOL2_PROVIDER_IDS], allocationEpoch: null });
       const v3 = await handleRequest(deps, request("GET", "/bridge/state?version=3", undefined, "bridge-token"));
-      expect(v3.body).toMatchObject({ version: 3, providers: [...BRIDGE_PROVIDER_IDS], allocationEpoch: null });
+      expect(v3.body).toMatchObject({
+        version: 3,
+        providers: [...BRIDGE_PROVIDER_IDS],
+        allocationEpoch: null,
+        providerMinimums: {
+          openrouter: 300_000,
+          "azure-cost": AZURE_COST_FETCH_INTERVAL_MS,
+        },
+      });
       expect((await handleRequest(deps, request("GET", "/bridge/state?version=4", undefined, "bridge-token"))).status).toBe(400);
 
       const modern = bridgeSnapshotFixture(serverId);
@@ -338,6 +349,74 @@ describe("bridge service", () => {
         if (oldEntry.state === "unconfigured") expect(newEntry.state).toBe("unconfigured");
         else expect((newEntry.error as { message: string }).message).toContain("unavailable");
       }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("provider-aware staleness keeps Azure cost fresh through five hours and other providers at ten minutes", async () => {
+    const { deps, request, advance, dir } = await setup();
+    const epoch = "00000000-0000-4000-8000-000000000001";
+    try {
+      expect((await handleRequest(
+        deps,
+        request("POST", "/bridge/azure-scope", { previous: null, epoch }, "bridge-token"),
+      )).status).toBe(200);
+      const providers = bridgeProviders();
+      expect((await handleRequest(
+        deps,
+        request("POST", "/bridge/snapshot", bridgeSnapshotFixture(serverId, null, providers, epoch)),
+      )).status).toBe(200);
+
+      const at = (elapsed: number) => {
+        advance(elapsed);
+        const snapshot = deps.snapshot.getSnapshot();
+        return {
+          azure: snapshot.providers.find((entry) => entry.kind === "azure-cost")!,
+          codex: snapshot.providers.find((entry) => entry.connectionId === "bridge-codex")!,
+        };
+      };
+
+      let state = at(11 * 60_000);
+      expect(state.azure).toMatchObject({ state: "ok", fetchedAt: providers[6].fetchedAt });
+      expect(state.azure.error).toBeUndefined();
+      expect(state.codex.error?.message).toBe("The last reading is more than ten minutes old.");
+
+      state = at(9 * 60_000);
+      expect(state.azure.error).toBeUndefined();
+
+      state = at(2 * 60 * 60_000 - 20 * 60_000);
+      expect(state.azure.error).toBeUndefined();
+      expect(state.azure.fetchedAt).toBe(providers[6].fetchedAt);
+
+      state = at(AZURE_COST_STALE_AFTER_MS - 2 * 60 * 60_000);
+      expect(state.azure).toMatchObject({ state: "ok", fetchedAt: providers[6].fetchedAt });
+      expect(state.azure.error?.message).toBe("The last reading is more than five hours old.");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an expired refresh still marks cached Azure cost unavailable and historical", async () => {
+    const { deps, request, advance, dir } = await setup();
+    const epoch = "00000000-0000-4000-8000-000000000002";
+    try {
+      expect((await handleRequest(
+        deps,
+        request("POST", "/bridge/azure-scope", { previous: null, epoch }, "bridge-token"),
+      )).status).toBe(200);
+      const providers = bridgeProviders();
+      await handleRequest(
+        deps,
+        request("POST", "/bridge/snapshot", bridgeSnapshotFixture(serverId, null, providers, epoch)),
+      );
+      advance(2 * 60 * 60_000);
+      await deps.snapshot.refreshAll();
+      advance(13_000);
+      const azure = deps.snapshot.getSnapshot().providers
+        .find((entry) => entry.kind === "azure-cost")!;
+      expect(azure).toMatchObject({ state: "ok", fetchedAt: providers[6].fetchedAt });
+      expect(azure.error?.message).toBe(bridgeUnavailableMessage);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

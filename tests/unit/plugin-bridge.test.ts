@@ -5,7 +5,8 @@ import type { CredentialOutcome } from "../../src/opencode-plugin/credentials.ts
 import { PluginScheduler } from "../../src/opencode-plugin/scheduler.ts";
 import { BridgeService } from "../../src/service/bridge.ts";
 import {
-  AZURE_COST, BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, LEGACY_BRIDGE_PROVIDER_IDS,
+  AZURE_COST, AZURE_COST_EVENT_MIN_INTERVAL_MS, AZURE_COST_FETCH_INTERVAL_MS,
+  BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, LEGACY_BRIDGE_PROVIDER_IDS,
   bridgeMinimums, bridgeRowsForIntegration,
 } from "../../src/core/bridge.ts";
 import type { BridgeDescriptor, BridgeState, ProviderSnapshot } from "../../src/core/types.ts";
@@ -227,7 +228,7 @@ describe("plugin bridge loop", () => {
       expect(actions.slice(0, 3)).toEqual(["cleared", "saved", "scope"]);
       expect(serviceEpoch).not.toBe(oldEpoch);
       expect(allocate).not.toHaveBeenCalled();
-      advance(29_000);
+      advance(AZURE_COST_EVENT_MIN_INTERVAL_MS - 1_000);
       await loop.trigger(null);
       expect(allocate).toHaveBeenCalledTimes(1);
     } finally {
@@ -359,12 +360,12 @@ describe("plugin bridge loop", () => {
       expect(register).not.toHaveBeenCalled();
       expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
         failures: 0,
-        nextAllowedAt: NOW - 1_000 + 30_000,
+        nextAllowedAt: NOW - 1_000 + AZURE_COST_EVENT_MIN_INTERVAL_MS,
         retryAt: null,
       });
       await loop.trigger(null);
       expect(allocate).not.toHaveBeenCalled();
-      advance(29_000);
+      advance(AZURE_COST_EVENT_MIN_INTERVAL_MS - 1_000);
       await loop.trigger(null);
       expect(allocate).toHaveBeenCalledTimes(1);
     } finally {
@@ -394,7 +395,10 @@ describe("plugin bridge loop", () => {
       expect((await loop.trigger(null))?.waiting).toContain(AZURE_COST.id);
       expect((await loop.trigger("manual", descriptor, state("manual")))?.waiting).toContain(AZURE_COST.id);
       expect(allocation).not.toHaveBeenCalled();
-      expect(scheduler.exportState().providers["azure-cost"]?.retryAt).toBe(retryAt);
+      expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
+        retryAt,
+        nextAllowedAt: NOW - 30_000 + AZURE_COST_EVENT_MIN_INTERVAL_MS,
+      });
       advance(60 * 60_000);
       await loop.trigger(null);
       expect(allocation).toHaveBeenCalledTimes(1);
@@ -695,6 +699,93 @@ describe("plugin bridge loop", () => {
     expect(credentialCount()).toBeGreaterThan(before);
   });
 
+  test("Azure cost is fetched every four hours while other providers keep five-minute cycles", async () => {
+    let costCalls = 0;
+    const { loop, advance, credentialCount } = setup(undefined, undefined, {
+      azureCost: async () => {
+        costCalls += 1;
+        return bridgeProviderFixture(6);
+      },
+    });
+    try {
+      await loop.tick();
+      const first = await loop.trigger(null);
+      expect(first?.fetched).toContain(AZURE_COST.id);
+      expect(costCalls).toBe(1);
+      const firstCost = first?.providers.find((provider) => provider.kind === AZURE_COST.kind);
+      expect(firstCost?.state).toBe("ok");
+      expect(first?.providers).toHaveLength(7);
+
+      advance(300_000);
+      const second = await loop.trigger(null);
+      expect(second?.fetched).not.toContain(AZURE_COST.id);
+      expect(second?.cached).toContain(AZURE_COST.id);
+      expect(second?.fetched.length).toBeGreaterThan(0);
+      expect(costCalls).toBe(1);
+      expect(second?.providers.find((provider) => provider.kind === AZURE_COST.kind)?.fetchedAt)
+        .toBe(firstCost?.fetchedAt);
+      expect(credentialCount()).toBeGreaterThan(6);
+
+      advance(AZURE_COST_FETCH_INTERVAL_MS - 300_000);
+      const third = await loop.trigger(null);
+      expect(third?.fetched).toContain(AZURE_COST.id);
+      expect(third?.cached).not.toContain(AZURE_COST.id);
+      expect(costCalls).toBe(2);
+    } finally {
+      loop.stop();
+    }
+  });
+
+  test("manual cycles reuse cached Azure cost inside its 15-minute floor", async () => {
+    let costCalls = 0;
+    const { loop, advance } = setup(undefined, undefined, {
+      azureCost: async () => {
+        costCalls += 1;
+        return bridgeProviderFixture(6);
+      },
+    });
+    try {
+      await loop.tick();
+      await loop.trigger(null);
+      expect(costCalls).toBe(1);
+      advance(AZURE_COST_EVENT_MIN_INTERVAL_MS - 1_000);
+      const early = await loop.trigger(null, descriptor, state(), "manual");
+      expect(early?.fetched).not.toContain(AZURE_COST.id);
+      expect(early?.cached).toContain(AZURE_COST.id);
+      expect(costCalls).toBe(1);
+
+      advance(1_000);
+      const eligible = await loop.trigger(null, descriptor, state(), "manual");
+      expect(eligible?.fetched).toContain(AZURE_COST.id);
+      expect(costCalls).toBe(2);
+    } finally {
+      loop.stop();
+    }
+  });
+
+  test("credential events reuse cached Azure cost inside the 15-minute floor", async () => {
+    let costCalls = 0;
+    const { loop, advance } = setup(undefined, undefined, {
+      azureCost: async () => {
+        costCalls += 1;
+        return bridgeProviderFixture(6);
+      },
+    });
+    try {
+      await loop.tick();
+      await loop.trigger(null);
+      expect(costCalls).toBe(1);
+      advance(AZURE_COST_EVENT_MIN_INTERVAL_MS - 1_000);
+      await loop.credentialEvent(["azure-cost"]);
+      expect(costCalls).toBe(1);
+      advance(1_000);
+      await loop.credentialEvent(["azure-cost"]);
+      expect(costCalls).toBe(2);
+    } finally {
+      loop.stop();
+    }
+  });
+
   test("schedules the next cycle from the provider due time, not from bind", async () => {
     const { loop, advance } = setup();
     await loop.tick();
@@ -709,6 +800,30 @@ describe("plugin bridge loop", () => {
       expect(delays).toContain(296_000);
     } finally {
       spy.mockRestore();
+      loop.stop();
+    }
+  });
+
+  test("schedules a later Azure due time without a five-minute cycle cap", async () => {
+    const { loop, advance, scheduler } = setup(undefined, undefined, {
+      azureCost: async () => bridgeProviderFixture(6),
+    });
+    await loop.tick();
+    await loop.trigger(null);
+    const due = jest.spyOn(scheduler, "earliestDue")
+      .mockReturnValue(NOW + AZURE_COST_FETCH_INTERVAL_MS);
+    const spy = jest.spyOn(globalThis, "setTimeout");
+    try {
+      advance(4_000);
+      await loop.trigger(null);
+      const delays = spy.mock.calls
+        .map((call) => call[1])
+        .filter((delay): delay is number => typeof delay === "number");
+      expect(delays).toContain(AZURE_COST_FETCH_INTERVAL_MS - 4_000);
+      expect(delays).not.toContain(296_000);
+    } finally {
+      spy.mockRestore();
+      due.mockRestore();
       loop.stop();
     }
   });

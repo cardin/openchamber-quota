@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { DEFAULT_SELECTION } from "../../src/core/types.ts";
+import { AZURE_COST_STALE_AFTER_MS } from "../../src/core/bridge.ts";
+import { formatReset, formatResetShort } from "../../src/core/normalize.ts";
+import { isStaleSample, staleMessageFor } from "../../src/core/snapshot-merge.ts";
+import { DEFAULT_SELECTION, type ProviderSnapshot } from "../../src/core/types.ts";
 import { renderProviderSection } from "../../src/section/view/provider-section.ts";
 import { renderSelector } from "../../src/section/view/selector.ts";
 import { renderProvider } from "../../src/section/view/window.ts";
@@ -623,6 +626,146 @@ test("provider info disclosure state survives full poll re-renders and cleanup",
   await page.mouse.move(2, 2);
   await expect(otherInfo()).not.toHaveAttribute("data-open", "true");
   await expect(otherTooltip()).toBeHidden();
+});
+
+test("Azure cost row visibly shows relative and absolute reset times without clipping", async ({ page }) => {
+  const resetAt = "2027-01-01T00:00:00.000Z";
+  const cases = [
+    {
+      mode: "relative",
+      selection: DEFAULT_SELECTION,
+      expectedShort: formatResetShort(resetAt, "relative", AZURE_NOW),
+      expectedFull: formatReset(resetAt, "relative", AZURE_NOW),
+    },
+    {
+      mode: "absolute",
+      selection: { ...DEFAULT_SELECTION, resetTime: "absolute" as const },
+      expectedShort: formatResetShort(resetAt, "absolute", AZURE_NOW),
+      expectedFull: formatReset(resetAt, "absolute", AZURE_NOW),
+    },
+  ];
+  for (const entry of cases) {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.setContent(panelPage(renderProvider(azureProvider(), entry.selection, AZURE_NOW)));
+    const provider = page.locator('[data-provider="bridge-azure-cost"]');
+    const reset = provider.locator(".quota-reset");
+    const expectedTitle = entry.mode === "relative"
+      ? `Budget resets ${entry.expectedFull}`
+      : `Budget resets on ${entry.expectedFull}`;
+    await expect(reset).toBeVisible();
+    await expect(reset).toHaveText(entry.expectedShort);
+    await expect(reset).toHaveAttribute("title", expectedTitle);
+    const barLabel = await provider.locator(".quota-bar").getAttribute("aria-label");
+    expect(barLabel).toContain("Monthly 34% remaining, $273.94 remaining of $800 monthly budget");
+    expect(barLabel).toContain(expectedTitle);
+
+    for (const width of [320, 250]) {
+      await page.setViewportSize({ width, height: 640 });
+      await expect(reset).toBeVisible();
+      const geometry = await page.evaluate(() => {
+        const reset = document.querySelector<HTMLElement>('[data-provider="bridge-azure-cost"] .quota-reset')!;
+        const row = document.querySelector<HTMLElement>('[data-provider="bridge-azure-cost"] .quota-row-window')!;
+        const rect = reset.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        return {
+          computedDisplay: getComputedStyle(reset).display,
+          computedVisibility: getComputedStyle(reset).visibility,
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+          rowLeft: rowRect.left,
+          rowRight: rowRect.right,
+          scrollWidth: reset.scrollWidth,
+          clientWidth: reset.clientWidth,
+        };
+      });
+      expect(geometry.computedDisplay).not.toBe("none");
+      expect(geometry.computedVisibility).not.toBe("hidden");
+      expect(geometry.width).toBeGreaterThan(0);
+      expect(geometry.left).toBeGreaterThanOrEqual(geometry.rowLeft - 0.5);
+      expect(geometry.right).toBeLessThanOrEqual(geometry.rowRight + 0.5);
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+      expect(await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+      )).toBe(false);
+      await expect(reset).toHaveText(entry.expectedShort);
+    }
+  }
+});
+
+test("Azure cached cost stays fresh at 20 minutes and 2 hours, then goes historical after five hours", async ({ page }) => {
+  const azureWindow = azureProvider().windows[0]!;
+  const azureFetchedAt = new Date(AZURE_NOW).toISOString();
+  const baseAzure: ProviderSnapshot = { ...azureProvider(), fetchedAt: azureFetchedAt };
+  const other: ProviderSnapshot = { ...otherProvider(), fetchedAt: azureFetchedAt };
+  const asServiceSnapshot = (provider: ProviderSnapshot, at: number): ProviderSnapshot => {
+    if (!isStaleSample(provider, at)) return provider;
+    return {
+      ...provider,
+      error: { code: "provider_error", message: staleMessageFor(provider) },
+    };
+  };
+
+  const atOther = AZURE_NOW + 11 * 60_000;
+  expect(isStaleSample(other, atOther)).toBe(true);
+  expect(staleMessageFor(other)).toBe("The last reading is more than ten minutes old.");
+  const staleOther = asServiceSnapshot(other, atOther);
+  await page.setContent(panelPage(renderProvider(staleOther, DEFAULT_SELECTION, atOther)));
+  await expect(page.locator('[data-provider="bridge-openrouter"] .quota-historical')).toHaveCount(1);
+
+  for (const elapsed of [20 * 60_000, 2 * 60 * 60_000]) {
+    const now = AZURE_NOW + elapsed;
+    expect(isStaleSample(baseAzure, now)).toBe(false);
+    const azure = asServiceSnapshot(baseAzure, now);
+    for (const selection of [
+      DEFAULT_SELECTION,
+      { ...DEFAULT_SELECTION, resetTime: "absolute" as const },
+    ]) {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.setContent(panelPage(renderProvider(azure, selection, now)));
+      const row = page.locator('[data-provider="bridge-azure-cost"] .quota-row-window');
+      await expect(page.locator(".quota-historical")).toHaveCount(0);
+      await expect(page.locator(".quota-benchmark")).toHaveCount(1);
+      const reset = row.locator(".quota-reset");
+      const expectedShort = formatResetShort(azureWindow.resetAt!, selection.resetTime, now);
+      const expectedFull = formatReset(azureWindow.resetAt!, selection.resetTime, now);
+      const expectedTitle = selection.resetTime === "absolute"
+        ? `Budget resets on ${expectedFull}`
+        : `Budget resets ${expectedFull}`;
+      await expect(reset).toBeVisible();
+      await expect(reset).toHaveText(expectedShort);
+      await expect(reset).toHaveAttribute("title", expectedTitle);
+      const barLabel = await row.locator(".quota-bar").getAttribute("aria-label");
+      expect(barLabel).toContain("Monthly 34% remaining, $273.94 remaining of $800 monthly budget");
+      expect(barLabel).toContain(expectedTitle);
+      const geometry = await reset.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          width: rect.width,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+        };
+      });
+      expect(geometry.width).toBeGreaterThan(0);
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+      expect(await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+      )).toBe(false);
+    }
+  }
+
+  const staleAt = AZURE_NOW + AZURE_COST_STALE_AFTER_MS;
+  expect(isStaleSample(baseAzure, staleAt)).toBe(true);
+  expect(baseAzure.fetchedAt).toBe(azureFetchedAt);
+  const staleAzure = asServiceSnapshot(baseAzure, staleAt);
+  expect(staleAzure.error?.message).toBe("The last reading is more than five hours old.");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.setContent(panelPage(renderProvider(staleAzure, DEFAULT_SELECTION, staleAt)));
+  await expect(page.locator(".quota-historical")).toHaveCount(1);
+  await expect(page.locator(".quota-row-window")).toHaveAttribute("data-historical", "true");
+  await expect(page.locator(".quota-benchmark")).toHaveCount(0);
+  await expect(page.locator(".quota-warning-trigger")).toHaveCount(1);
+  expect(await page.locator(".quota-warning-tooltip").textContent()).toContain("five hours old");
 });
 
 test("Azure cost row stays compact without overlap and wraps its reset when narrow", async ({ page }) => {

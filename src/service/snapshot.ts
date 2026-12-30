@@ -15,6 +15,7 @@ import {
   markBridgeUnavailable,
   mergeBridgeResult,
   notConfiguredEntry,
+  staleMessageFor,
 } from "../core/snapshot-merge.ts";
 import type {
   BridgeSnapshot,
@@ -154,7 +155,7 @@ export class SnapshotService {
           ...current,
           error: {
             code: "provider_error" as const,
-            message: "The last reading is more than ten minutes old.",
+            message: staleMessageFor(current),
           },
         };
       }

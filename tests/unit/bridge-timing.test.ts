@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { BRIDGE_PROVIDERS, BridgeTiming, bridgeMinimums } from "../../src/core/bridge.ts";
+import {
+  AZURE_COST, AZURE_COST_EVENT_MIN_INTERVAL_MS, AZURE_COST_FETCH_INTERVAL_MS,
+  BRIDGE_PROVIDERS, BridgeTiming, bridgeMinimums, providerEventMinIntervalMs,
+  providerFetchIntervalMs,
+} from "../../src/core/bridge.ts";
+import { bridgeProviderMinimum } from "../../src/service/bridge.ts";
 
 describe("bridge constants", () => {
   test("declares the fixed timing budgets", () => {
@@ -42,7 +47,23 @@ describe("bridge constants", () => {
       openai: 300_000,
       tavily: 300_000,
       exa: 300_000,
-      "azure-cost": 300_000,
+      "azure-cost": AZURE_COST_FETCH_INTERVAL_MS,
+    });
+    expect(AZURE_COST_FETCH_INTERVAL_MS).toBe(14_400_000);
+    expect(AZURE_COST_EVENT_MIN_INTERVAL_MS).toBe(900_000);
+    expect(providerFetchIntervalMs("azure-cost")).toBe(AZURE_COST_FETCH_INTERVAL_MS);
+    expect(providerFetchIntervalMs("openrouter")).toBe(300_000);
+    expect(providerEventMinIntervalMs("azure-cost")).toBe(AZURE_COST_EVENT_MIN_INTERVAL_MS);
+    expect(providerEventMinIntervalMs("openrouter")).toBe(30_000);
+    expect(bridgeProviderMinimum(AZURE_COST.id)).toBe(AZURE_COST_FETCH_INTERVAL_MS);
+    expect(bridgeProviderMinimum("openrouter")).toBe(300_000);
+    expect(bridgeMinimums(1)).toEqual({
+      openrouter: 300_000,
+      "opencode-go": 300_000,
+      opencode: 300_000,
+      openai: 300_000,
+      tavily: 300_000,
+      exa: 300_000,
     });
   });
 });

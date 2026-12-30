@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
+  AZURE_COST_FETCH_INTERVAL_MS,
+  AZURE_COST_STALE_AFTER_MS,
+  AZURE_COST_STALE_GRACE_MS,
+  providerStaleAfterMs,
+} from "../../src/core/bridge.ts";
+import {
   bridgeNeverReadMessage,
   bridgeUnavailableMessage,
   bridgeWaitingMessage,
   isStaleSample,
   markBridgeUnavailable,
   mergeBridgeResult,
+  staleMessageFor,
 } from "../../src/core/snapshot-merge.ts";
 import { bridgeProviderFixture, bridgeProviders } from "../fixtures/bridge.ts";
 import { NOW } from "../fixtures/provider.ts";
@@ -158,6 +165,26 @@ describe("snapshot merge", () => {
     const state = mergeBridgeResult(emptyState(), bridgeProviders(), NOW);
     expect(isStaleSample(state.current["bridge-codex"], NOW + 599_999)).toBe(false);
     expect(isStaleSample(state.current["bridge-codex"], NOW + 600_000)).toBe(true);
+  });
+
+  test("Azure cost stays fresh through its four-hour cadence plus grace while other providers stay at ten minutes", () => {
+    const state = mergeBridgeResult(emptyState(), bridgeProviders(), NOW);
+    const azure = state.current["bridge-azure-cost"];
+    const codex = state.current["bridge-codex"];
+    expect(AZURE_COST_STALE_GRACE_MS).toBe(60 * 60_000);
+    expect(AZURE_COST_STALE_AFTER_MS).toBe(
+      AZURE_COST_FETCH_INTERVAL_MS + AZURE_COST_STALE_GRACE_MS,
+    );
+    expect(AZURE_COST_STALE_AFTER_MS).toBe(5 * 60 * 60_000);
+    expect(providerStaleAfterMs("azure-cost")).toBe(AZURE_COST_STALE_AFTER_MS);
+    expect(providerStaleAfterMs("codex")).toBe(600_000);
+    expect(isStaleSample(azure, NOW + 20 * 60_000)).toBe(false);
+    expect(isStaleSample(azure, NOW + 2 * 60 * 60_000)).toBe(false);
+    expect(isStaleSample(azure, NOW + AZURE_COST_STALE_AFTER_MS - 1)).toBe(false);
+    expect(isStaleSample(azure, NOW + AZURE_COST_STALE_AFTER_MS)).toBe(true);
+    expect(isStaleSample(codex, NOW + 11 * 60_000)).toBe(true);
+    expect(staleMessageFor(azure)).toBe("The last reading is more than five hours old.");
+    expect(staleMessageFor(codex)).toBe("The last reading is more than ten minutes old.");
   });
 
   test("service-owned providers are never touched by a bridge cycle", () => {

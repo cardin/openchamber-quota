@@ -1,5 +1,6 @@
 import {
-  AZURE_COST, POLLED_PROVIDER_IDS, EVENT_MIN_INTERVAL_MS, RETRY_WAIT_MAX_MS, backoffMs,
+  AZURE_COST, POLLED_PROVIDER_IDS, RETRY_WAIT_MAX_MS, backoffMs,
+  providerEventMinIntervalMs, providerFetchIntervalMs,
 } from "../core/bridge.ts";
 import type { BridgeProviderId, ProviderSnapshot } from "../core/types.ts";
 
@@ -27,13 +28,23 @@ const emptySchedule = (): PersistedSchedule => ({
   failures: 0,
 });
 
+const eventFloorMs = (id: string): number =>
+  providerEventMinIntervalMs(id as BridgeProviderId);
+
+/** Azure cost keeps its four-hour scheduled interval even if a peer announces less. */
+const effectiveMinimumMs = (id: string, requestedMs: number): number =>
+  id === AZURE_COST.id
+    ? Math.max(requestedMs, providerFetchIntervalMs(AZURE_COST.id))
+    : requestedMs;
+
 /**
  * One decision function for startup, timer, credential-event and manual
  * triggers: join running work, fetch when eligible, otherwise reuse the
- * in-memory outcome. Manual/event refreshes bypass the five-minute poll wait
- * and the failure backoff but keep a 30-second floor and always honor
- * Retry-After. Only fetch failures back off, from one to fifteen minutes; an
- * auth failure never escalates, and a credential change clears it.
+ * in-memory outcome. Manual/event refreshes bypass the poll wait and failure
+ * backoff but keep the provider-specific floor (30 seconds; 15 minutes for
+ * Azure cost) and always honor Retry-After. Only fetch failures back off, from
+ * one to fifteen minutes; an auth failure never escalates, and a credential
+ * change clears it except for Azure's preserved Retry-After.
  */
 export class PluginScheduler {
   private readonly schedules = new Map<string, PersistedSchedule>();
@@ -93,10 +104,12 @@ export class PluginScheduler {
     }
   }
 
-  clampNextAllowed(minimumMs: number): void {
-    for (const state of this.schedules.values()) {
+  clampNextAllowed(minimumMs?: number): void {
+    for (const [id, state] of this.schedules) {
       if (state.lastAttemptAt === null) continue;
-      const ceiling = state.lastAttemptAt + Math.max(minimumMs, backoffMs(state.failures));
+      const requested = minimumMs ?? providerFetchIntervalMs(id as BridgeProviderId);
+      const minimum = effectiveMinimumMs(id, requested);
+      const ceiling = state.lastAttemptAt + Math.max(minimum, backoffMs(state.failures));
       if (state.nextAllowedAt > ceiling) state.nextAllowedAt = ceiling;
     }
   }
@@ -122,14 +135,16 @@ export class PluginScheduler {
     const state = this.schedule(id);
     this.results.delete(id);
     state.failures = 0;
-    state.nextAllowedAt = state.lastAttemptAt === null ? 0 : state.lastAttemptAt + EVENT_MIN_INTERVAL_MS;
+    state.nextAllowedAt = state.lastAttemptAt === null
+      ? 0
+      : state.lastAttemptAt + eventFloorMs(id);
   }
 
   eligible(id: string, now: number, reason: ScheduleReason): boolean {
     const state = this.schedule(id);
     if (state.retryAt !== null && now < state.retryAt) return false;
     if (reason !== "poll") {
-      return state.lastAttemptAt === null || now >= state.lastAttemptAt + EVENT_MIN_INTERVAL_MS;
+      return state.lastAttemptAt === null || now >= state.lastAttemptAt + eventFloorMs(id);
     }
     return state.nextAllowedAt <= now;
   }
@@ -138,11 +153,13 @@ export class PluginScheduler {
   credentialChanged(id: BridgeProviderId): void {
     const state = this.schedule(id);
     state.failures = 0;
-    state.retryAt = null;
+    // Azure cost has no OpenCode credential event, but if one is sent it must
+    // not discard a server throttle; Retry-After still guards all triggers.
+    if (id !== AZURE_COST.id) state.retryAt = null;
     state.nextAllowedAt =
       state.lastAttemptAt === null
         ? 0
-        : Math.min(state.nextAllowedAt, state.lastAttemptAt + EVENT_MIN_INTERVAL_MS);
+        : Math.min(state.nextAllowedAt, state.lastAttemptAt + eventFloorMs(id));
     this.changed();
   }
 
@@ -152,20 +169,23 @@ export class PluginScheduler {
   }
 
   complete(id: string, entry: ProviderSnapshot, now: number, minimumMs: number): void {
+    const minimum = effectiveMinimumMs(id, minimumMs);
     this.results.set(id, structuredClone(entry));
     const state = this.schedule(id);
     if (entry.state !== "error" || entry.error?.code === "auth") {
       // An auth rejection is not a fetch failure: waiting cannot fix it and
       // only a credential change can, so keep the normal cadence.
       state.failures = 0;
-      state.nextAllowedAt = now + minimumMs;
+      state.nextAllowedAt = now + minimum;
       const retryAt = entry.error?.retryAt ? Date.parse(entry.error.retryAt) : NaN;
       state.retryAt = Number.isFinite(retryAt) && retryAt > now ? Math.min(retryAt, now + RETRY_WAIT_MAX_MS) : null;
       this.changed();
       return;
     }
     state.failures += 1;
-    state.nextAllowedAt = now + Math.max(minimumMs, backoffMs(state.failures));
+    // A 429/error without Retry-After keeps the bounded 1–15 minute backoff
+    // calculation, bounded below by the provider's scheduled interval.
+    state.nextAllowedAt = now + Math.max(minimum, backoffMs(state.failures));
     const retryAt = entry.error?.retryAt ? Date.parse(entry.error.retryAt) : NaN;
     if (Number.isFinite(retryAt) && retryAt > now) {
       state.retryAt = Math.min(retryAt, now + RETRY_WAIT_MAX_MS);
@@ -186,19 +206,21 @@ export class PluginScheduler {
     }
     const current = now();
     const reason = options.reason ?? "poll";
+    const effectiveMinimum = effectiveMinimumMs(id, minimumMs);
+    const eventFloor = eventFloorMs(id);
     if (reason === "poll") {
       const state = this.schedule(id);
       if (state.lastAttemptAt !== null) {
-        const ceiling = state.lastAttemptAt + Math.max(minimumMs, backoffMs(state.failures));
+        const ceiling = state.lastAttemptAt + Math.max(effectiveMinimum, backoffMs(state.failures));
         if (state.nextAllowedAt > ceiling) state.nextAllowedAt = ceiling;
       }
     } else {
       // A manual or credential-event attempt bypasses the failure backoff,
-      // but the 30-second floor still defers it. Schedule the next poll right
-      // after that floor instead of leaving the backed-off wait in place.
+      // but the provider-specific floor still defers it. Schedule the next
+      // poll right after that floor instead of leaving the backed-off wait.
       const state = this.schedule(id);
       if (state.lastAttemptAt !== null) {
-        const ceiling = state.lastAttemptAt + EVENT_MIN_INTERVAL_MS;
+        const ceiling = state.lastAttemptAt + eventFloor;
         if (state.nextAllowedAt > ceiling) state.nextAllowedAt = ceiling;
       }
     }
@@ -208,10 +230,10 @@ export class PluginScheduler {
     }
     const state = this.schedule(id);
     state.lastAttemptAt = current;
-    state.nextAllowedAt = current + (reason === "poll" ? minimumMs : EVENT_MIN_INTERVAL_MS);
+    state.nextAllowedAt = current + (reason === "poll" ? effectiveMinimum : eventFloor);
     this.changed();
     const work = task().then((entry) => {
-      if (this.inFlight.get(id) === work) this.complete(id, entry, now(), minimumMs);
+      if (this.inFlight.get(id) === work) this.complete(id, entry, now(), effectiveMinimum);
       return entry;
     });
     this.inFlight.set(id, work);

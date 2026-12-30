@@ -7,6 +7,7 @@ import {
   bridgeProviderIds,
   isAllocationEpoch,
   LEGACY_PROTOCOL2_ROWS,
+  providerFetchIntervalMs,
 } from "../core/bridge.ts";
 import type {
   BridgeProviderId,
@@ -287,4 +288,4 @@ export class BridgeService {
 }
 
 export const bridgeProviderMinimum = (id: BridgeProviderId): number =>
-  BridgeTiming.fetchIntervalMs;
+  providerFetchIntervalMs(id);

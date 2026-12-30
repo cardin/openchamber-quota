@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { PluginScheduler } from "../../src/opencode-plugin/scheduler.ts";
 import type { PersistedSchedules } from "../../src/opencode-plugin/scheduler.ts";
-import { BRIDGE_PROVIDER_IDS } from "../../src/core/bridge.ts";
+import {
+  AZURE_COST, AZURE_COST_EVENT_MIN_INTERVAL_MS, AZURE_COST_FETCH_INTERVAL_MS,
+  BRIDGE_PROVIDER_IDS,
+} from "../../src/core/bridge.ts";
 import type { ProviderSnapshot } from "../../src/core/types.ts";
 import { NOW } from "../fixtures/provider.ts";
 
@@ -30,6 +33,17 @@ const entry = (
         },
       }
     : {}),
+});
+
+const azureEntry = (
+  state: "ok" | "error" = "ok",
+  retryAt?: string,
+  code: "auth" | "rate_limited" = "rate_limited",
+): ProviderSnapshot => ({
+  ...entry(state, retryAt, code),
+  connectionId: AZURE_COST.connectionId,
+  kind: AZURE_COST.kind,
+  label: AZURE_COST.label,
 });
 
 describe("plugin scheduler", () => {
@@ -337,10 +351,258 @@ describe("plugin scheduler", () => {
         id,
         id === "openai"
           ? { lastAttemptAt: NOW, nextAllowedAt: NOW + 120_000, retryAt: NOW + 120_000, failures: 1 }
-          : { lastAttemptAt: NOW, nextAllowedAt: NOW + 300_000, retryAt: null, failures: 0 },
+          : { lastAttemptAt: NOW, nextAllowedAt: id === AZURE_COST.id ? NOW + AZURE_COST_FETCH_INTERVAL_MS : NOW + 300_000, retryAt: null, failures: 0 },
       ]),
     );
     scheduler.importState({ version: 1, providers });
     expect(scheduler.earliestDue(NOW + 1_000)).toBe(NOW + 120_000);
+    expect(scheduler.earliestDue(NOW + 1_000, "openai")).toBe(NOW + 300_000);
+  });
+
+  test("Azure cost runs on its own four-hour cadence while other providers keep five minutes", async () => {
+    let now = NOW;
+    let azureCalls = 0;
+    let otherCalls = 0;
+    const scheduler = new PluginScheduler();
+    const azure = await scheduler.run(
+      AZURE_COST.id,
+      300_000,
+      () => now,
+      async () => {
+        azureCalls += 1;
+        return azureEntry();
+      },
+    );
+    expect(azure?.fetched).toBe(true);
+    expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
+      lastAttemptAt: NOW,
+      nextAllowedAt: NOW + AZURE_COST_FETCH_INTERVAL_MS,
+      failures: 0,
+    });
+
+    now += 300_000;
+    const cached = await scheduler.run(
+      AZURE_COST.id,
+      AZURE_COST_FETCH_INTERVAL_MS,
+      () => now,
+      async () => {
+        azureCalls += 1;
+        return azureEntry();
+      },
+    );
+    expect(cached?.fetched).toBe(false);
+    expect(azureCalls).toBe(1);
+
+    const openrouter = await scheduler.run(
+      "openrouter",
+      300_000,
+      () => now,
+      async () => {
+        otherCalls += 1;
+        return entry();
+      },
+    );
+    expect(openrouter?.fetched).toBe(true);
+    now += 299_999;
+    expect((await scheduler.run("openrouter", 300_000, () => now, async () => {
+      otherCalls += 1;
+      return entry();
+    }))?.fetched).toBe(false);
+    now += 1;
+    expect((await scheduler.run("openrouter", 300_000, () => now, async () => {
+      otherCalls += 1;
+      return entry();
+    }))?.fetched).toBe(true);
+    expect(otherCalls).toBe(2);
+
+    now = NOW + AZURE_COST_FETCH_INTERVAL_MS;
+    const due = await scheduler.run(
+      AZURE_COST.id,
+      AZURE_COST_FETCH_INTERVAL_MS,
+      () => now,
+      async () => {
+        azureCalls += 1;
+        return azureEntry();
+      },
+    );
+    expect(due?.fetched).toBe(true);
+    expect(azureCalls).toBe(2);
+  });
+
+  test("Azure manual and event triggers honor the 15-minute floor and cache misses", async () => {
+    let now = NOW;
+    let calls = 0;
+    const scheduler = new PluginScheduler();
+    const task = async () => {
+      calls += 1;
+      return azureEntry();
+    };
+    await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, task);
+    now += AZURE_COST_EVENT_MIN_INTERVAL_MS - 1;
+    for (const reason of ["manual", "event"] as const) {
+      const cached = await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, task, { reason });
+      expect(cached?.fetched).toBe(false);
+      expect(cached?.entry.state).toBe("ok");
+    }
+    expect(calls).toBe(1);
+    expect(scheduler.exportState().providers["azure-cost"]!.nextAllowedAt).toBe(
+      NOW + AZURE_COST_EVENT_MIN_INTERVAL_MS,
+    );
+
+    now += 1;
+    const manual = await scheduler.run(
+      AZURE_COST.id,
+      AZURE_COST_FETCH_INTERVAL_MS,
+      () => now,
+      task,
+      { reason: "manual" },
+    );
+    expect(manual?.fetched).toBe(true);
+    expect(calls).toBe(2);
+    expect(scheduler.exportState().providers["azure-cost"]!.nextAllowedAt).toBe(
+      now + AZURE_COST_FETCH_INTERVAL_MS,
+    );
+
+    now += AZURE_COST_EVENT_MIN_INTERVAL_MS;
+    const event = await scheduler.run(
+      AZURE_COST.id,
+      AZURE_COST_FETCH_INTERVAL_MS,
+      () => now,
+      task,
+      { reason: "event" },
+    );
+    expect(event?.fetched).toBe(true);
+    expect(calls).toBe(3);
+
+    const empty = new PluginScheduler();
+    empty.importState({
+      version: 1,
+      providers: {
+        "azure-cost": {
+          lastAttemptAt: NOW,
+          nextAllowedAt: NOW + AZURE_COST_FETCH_INTERVAL_MS,
+          retryAt: null,
+          failures: 0,
+        },
+      },
+    });
+    expect(await empty.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => NOW + 1_000, task, {
+      reason: "manual",
+    })).toBeNull();
+  });
+
+  test("Azure Retry-After blocks manual, event and credential refreshes and stays capped", async () => {
+    let now = NOW;
+    let calls = 0;
+    const scheduler = new PluginScheduler();
+    const retryAt = NOW + 60 * 60_000;
+    await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry("error", new Date(retryAt).toISOString());
+    });
+    expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
+      failures: 1,
+      retryAt,
+      nextAllowedAt: NOW + AZURE_COST_FETCH_INTERVAL_MS,
+    });
+    now += AZURE_COST_EVENT_MIN_INTERVAL_MS;
+    expect((await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry();
+    }, { reason: "manual" }))?.fetched).toBe(false);
+    scheduler.credentialChanged(AZURE_COST.id);
+    expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
+      failures: 0,
+      retryAt,
+      nextAllowedAt: NOW + AZURE_COST_EVENT_MIN_INTERVAL_MS,
+    });
+    expect(scheduler.eligible(AZURE_COST.id, NOW + AZURE_COST_EVENT_MIN_INTERVAL_MS, "event")).toBe(false);
+    now = retryAt - 1;
+    expect((await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry();
+    }, { reason: "event" }))?.fetched).toBe(false);
+    now = retryAt;
+    expect((await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry();
+    }, { reason: "event" }))?.fetched).toBe(true);
+    expect(calls).toBe(2);
+
+    const far = new PluginScheduler();
+    const farRetry = NOW + 48 * 60 * 60_000;
+    await far.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => NOW, async () =>
+      azureEntry("error", new Date(farRetry).toISOString()));
+    expect(far.exportState().providers["azure-cost"]!.retryAt).toBe(NOW + 24 * 60 * 60_000);
+  });
+
+  test("Azure scope changes reset failures and cache but keep the 15-minute floor and Retry-After", async () => {
+    let now = NOW;
+    let calls = 0;
+    const scheduler = new PluginScheduler();
+    const retryAt = NOW + 60 * 60_000;
+    await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry("error", new Date(retryAt).toISOString());
+    });
+    scheduler.allocationScopeChanged();
+    expect(scheduler.result(AZURE_COST.id)).toBeUndefined();
+    expect(scheduler.exportState().providers["azure-cost"]).toMatchObject({
+      failures: 0,
+      retryAt,
+      nextAllowedAt: NOW + AZURE_COST_EVENT_MIN_INTERVAL_MS,
+    });
+    now += AZURE_COST_EVENT_MIN_INTERVAL_MS;
+    expect(await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry();
+    })).toBeNull();
+    now = retryAt;
+    const fetched = await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () => {
+      calls += 1;
+      return azureEntry();
+    });
+    expect(fetched?.fetched).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  test("Azure failures without headers keep bounded backoff and the four-hour poll floor", async () => {
+    let now = NOW;
+    const scheduler = new PluginScheduler();
+    for (let failure = 1; failure <= 3; failure++) {
+      await scheduler.run(AZURE_COST.id, AZURE_COST_FETCH_INTERVAL_MS, () => now, async () =>
+        azureEntry("error"));
+      const state = scheduler.exportState().providers["azure-cost"]!;
+      expect(state.failures).toBe(failure);
+      expect(state.retryAt).toBeNull();
+      expect(state.nextAllowedAt).toBe(now + AZURE_COST_FETCH_INTERVAL_MS);
+      now = state.nextAllowedAt;
+    }
+  });
+
+  test("clamps persisted Azure and other-provider schedules with their own minimums", () => {
+    const scheduler = new PluginScheduler();
+    scheduler.importState({
+      version: 1,
+      providers: {
+        "azure-cost": {
+          lastAttemptAt: NOW,
+          nextAllowedAt: NOW + 8 * 60 * 60_000,
+          retryAt: null,
+          failures: 0,
+        },
+        openrouter: {
+          lastAttemptAt: NOW,
+          nextAllowedAt: NOW + 8 * 60 * 60_000,
+          retryAt: null,
+          failures: 0,
+        },
+      },
+    });
+    scheduler.clampNextAllowed(300_000);
+    expect(scheduler.exportState().providers["azure-cost"]!.nextAllowedAt).toBe(
+      NOW + AZURE_COST_FETCH_INTERVAL_MS,
+    );
+    expect(scheduler.exportState().providers.openrouter!.nextAllowedAt).toBe(NOW + 300_000);
   });
 });

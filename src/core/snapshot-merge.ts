@@ -1,4 +1,4 @@
-import { BRIDGE_PROVIDERS, BridgeTiming } from "./bridge.ts";
+import { BRIDGE_PROVIDERS, providerStaleAfterMs } from "./bridge.ts";
 import type { ProviderSnapshot, QuotaError } from "./types.ts";
 
 export type MergeState = {
@@ -187,8 +187,13 @@ export const markBridgePending = (state: MergeState, pending: boolean): MergeSta
 export const isStaleSample = (provider: ProviderSnapshot, now: number): boolean => {
   if (!provider.fetchedAt) return false;
   const fetched = Date.parse(provider.fetchedAt);
-  return Number.isFinite(fetched) && now - fetched >= BridgeTiming.staleAfterMs;
+  return Number.isFinite(fetched) && now - fetched >= providerStaleAfterMs(provider.kind);
 };
+
+export const staleMessageFor = (provider: Pick<ProviderSnapshot, "kind">): string =>
+  provider.kind === "azure-cost"
+    ? "The last reading is more than five hours old."
+    : "The last reading is more than ten minutes old.";
 
 export const hasStaleNotice = (provider: ProviderSnapshot): boolean =>
   provider.state === "ok" && provider.error?.code === "provider_error";

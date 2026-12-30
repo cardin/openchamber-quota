@@ -6,7 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { BridgeDescriptorWriter } from "../../src/service/bridge-descriptor.ts";
 import { BridgeService } from "../../src/service/bridge.ts";
-import { bridgeProviderIds, bridgeMinimums, LEGACY_BRIDGE_PROVIDER_IDS } from "../../src/core/bridge.ts";
+import {
+  AZURE_COST_EVENT_MIN_INTERVAL_MS,
+  bridgeMinimums,
+  bridgeProviderIds,
+  LEGACY_BRIDGE_PROVIDER_IDS,
+} from "../../src/core/bridge.ts";
 import { bridgesDir, descriptorPath, pluginStatePath } from "../../src/core/bridge-path.ts";
 import { discover } from "../../src/opencode-plugin/bridge.ts";
 import { createLoop } from "../../src/opencode-plugin/index.ts";
@@ -297,7 +302,7 @@ describe("bridge descriptor and discovery", () => {
       expect(timing.allocationEpoch).toBe(marker.epoch);
       expect(timing.providers["azure-cost"]).toMatchObject({
         failures: 0,
-        nextAllowedAt: lastAttemptAt + 30_000,
+        nextAllowedAt: lastAttemptAt + AZURE_COST_EVENT_MIN_INTERVAL_MS,
       });
       expect(changes).toEqual([
         { previous: oldEpoch, epoch: null },
@@ -340,7 +345,7 @@ describe("bridge descriptor and discovery", () => {
       expect(orphanTiming.allocationEpoch).not.toBe(oldEpoch);
       expect(orphanTiming.providers["azure-cost"]).toMatchObject({
         failures: 0,
-        nextAllowedAt: lastAttemptAt + 30_000,
+        nextAllowedAt: lastAttemptAt + AZURE_COST_EVENT_MIN_INTERVAL_MS,
       });
       expect(changes).toEqual([{ previous: oldEpoch, epoch: null }]);
       expect(bridge.state(3).allocationEpoch).toBeNull();
@@ -360,7 +365,7 @@ describe("bridge descriptor and discovery", () => {
       expect(timing.allocationEpoch).toBe(marker.epoch);
       expect(timing.providers["azure-cost"]).toMatchObject({
         failures: 0,
-        nextAllowedAt: lastAttemptAt + 30_000,
+        nextAllowedAt: lastAttemptAt + AZURE_COST_EVENT_MIN_INTERVAL_MS,
       });
       expect(changes).toEqual([
         { previous: oldEpoch, epoch: null },

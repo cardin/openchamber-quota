@@ -96,16 +96,38 @@ export const BridgeTiming = {
   staleAfterMs: 600_000,
 } as const;
 
+/** Service-owned provider refresh limits: five minutes for OpenCode providers. */
+export const PROVIDER_MIN_INTERVAL_MS = 300_000;
+/**
+ * Azure Cost Management refreshes data roughly every four hours. Polling at
+ * that cadence stays far below Cost Management QPU quotas and avoids 5-minute
+ * request spam.
+ */
+export const AZURE_COST_FETCH_INTERVAL_MS = 4 * 60 * 60_000;
+/** One hour of grace past the Azure schedule covers publication/clock jitter. */
+export const AZURE_COST_STALE_GRACE_MS = 60 * 60_000;
+/** Azure cached cost stays fresh for its four-hour cadence plus one-hour grace. */
+export const AZURE_COST_STALE_AFTER_MS = AZURE_COST_FETCH_INTERVAL_MS + AZURE_COST_STALE_GRACE_MS;
+/**
+ * Manual/event refreshes still get a safe provider-specific floor for Azure
+ * cost, so repeated clicks cannot bypass the cost-data cadence or throttle.
+ */
+export const AZURE_COST_EVENT_MIN_INTERVAL_MS = 15 * 60_000;
+/** A manual or event-like refresh may bypass the five-minute wait, but not this floor. */
+export const EVENT_MIN_INTERVAL_MS = 30_000;
+export const providerFetchIntervalMs = (id: BridgeProviderId): number =>
+  id === AZURE_COST.id ? AZURE_COST_FETCH_INTERVAL_MS : PROVIDER_MIN_INTERVAL_MS;
+export const providerEventMinIntervalMs = (id: BridgeProviderId): number =>
+  id === AZURE_COST.id ? AZURE_COST_EVENT_MIN_INTERVAL_MS : EVENT_MIN_INTERVAL_MS;
+export const providerStaleAfterMs = (kind: ProviderKind): number =>
+  kind === AZURE_COST.kind ? AZURE_COST_STALE_AFTER_MS : BridgeTiming.staleAfterMs;
+
 export const bridgeMinimums = (version: 1 | 2 | 3 = 3): Partial<Record<BridgeProviderId, number>> => {
   const result: Partial<Record<BridgeProviderId, number>> = {};
-  for (const id of bridgeProviderIds(version)) result[id] = BridgeTiming.fetchIntervalMs;
+  for (const id of bridgeProviderIds(version)) result[id] = providerFetchIntervalMs(id);
   return result;
 };
 
-/** Service-owned provider refresh limits: five minutes for every provider. */
-export const PROVIDER_MIN_INTERVAL_MS = 300_000;
-/** A manual or event-like refresh may bypass the five-minute wait, but not this floor. */
-export const EVENT_MIN_INTERVAL_MS = 30_000;
 /** Repeated failures back off from one minute to fifteen minutes. */
 export const BACKOFF_FIRST_MS = 60_000;
 export const BACKOFF_MAX_MS = 15 * 60_000;
