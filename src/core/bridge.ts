@@ -12,19 +12,14 @@ export type BridgeProviderRow = {
   label: string;
 };
 
-export const AZURE_OBSERVATION: BridgeProviderRow = {
-  id: "azure", integrationId: null, connectionId: "bridge-azure-foundry", kind: "azure-foundry", label: "Azure Foundry · rate limits",
-};
-export const AZURE_OBSERVED_METERS = ["tokens", "requests"] as const;
-
-export const AZURE_ALLOCATION: BridgeProviderRow = {
-  id: "azure-allocation", integrationId: null, connectionId: "bridge-azure-allocation", kind: "azure-allocation", label: "Azure Foundry · allocation",
+export const AZURE_COST: BridgeProviderRow = {
+  id: "azure-cost", integrationId: null, connectionId: "bridge-azure-cost", kind: "azure-cost", label: "Azure Foundry",
 };
 
 /**
  * Stable selection keys for the credentials OpenCode owns. The OpenCode
  * integration is what the plugin resolves; the connection id is what the
- * Quotas snapshot uses. Go and Zen share OpenCode's single sign-in.
+ * Quotas snapshot uses. Azure Foundry cost uses the local Azure CLI instead.
  */
 export const BRIDGE_PROVIDERS: readonly BridgeProviderRow[] = [
   { id: "openrouter", integrationId: "openrouter", connectionId: "bridge-openrouter", kind: "openrouter", label: "OpenRouter" },
@@ -33,28 +28,38 @@ export const BRIDGE_PROVIDERS: readonly BridgeProviderRow[] = [
   { id: "openai", integrationId: "openai", connectionId: "bridge-codex", kind: "codex", label: "OpenAI" },
   { id: "tavily", integrationId: "tavily", connectionId: "bridge-tavily", kind: "tavily", label: "Tavily" },
   { id: "exa", integrationId: "exa", connectionId: "bridge-exa", kind: "exa", label: "Exa" },
-  AZURE_OBSERVATION,
-  AZURE_ALLOCATION,
+  AZURE_COST,
 ];
 
 export const BRIDGE_PROVIDER_IDS: readonly BridgeProviderId[] = BRIDGE_PROVIDERS.map(
   (provider) => provider.id,
 );
-export const LEGACY_BRIDGE_PROVIDER_IDS = BRIDGE_PROVIDER_IDS.filter(
-  (id) => id !== AZURE_OBSERVATION.id && id !== AZURE_ALLOCATION.id,
+/** The six released providers carried by every descriptor and lock file. */
+export const LEGACY_BRIDGE_PROVIDER_IDS: readonly BridgeProviderId[] = BRIDGE_PROVIDER_IDS.filter(
+  (id) => id !== AZURE_COST.id,
 );
-export const bridgeProviderIds = (version: 1 | 2): readonly BridgeProviderId[] =>
-  version === 1 ? LEGACY_BRIDGE_PROVIDER_IDS : BRIDGE_PROVIDER_IDS;
-export const hasBridgeProviderSet = (value: unknown, version: 1 | 2): value is BridgeProviderId[] => {
+/** Released v0.6 protocol 2 used two Azure quota rows; kept for six-provider compatibility. */
+export const LEGACY_PROTOCOL2_PROVIDER_IDS: readonly BridgeProviderId[] = [
+  ...LEGACY_BRIDGE_PROVIDER_IDS,
+  "azure",
+  "azure-allocation",
+];
+export const bridgeProviderIds = (version: 1 | 2 | 3): readonly BridgeProviderId[] =>
+  version === 1 ? LEGACY_BRIDGE_PROVIDER_IDS : version === 2 ? LEGACY_PROTOCOL2_PROVIDER_IDS : BRIDGE_PROVIDER_IDS;
+export const hasBridgeProviderSet = (value: unknown, version: 1 | 2 | 3): value is BridgeProviderId[] => {
   const known = bridgeProviderIds(version);
   return Array.isArray(value) && value.length === known.length && known.every((id) => value.includes(id));
 };
+export const LEGACY_PROTOCOL2_ROWS = {
+  "bridge-azure-foundry": { connectionId: "bridge-azure-foundry", kind: "azure-foundry", label: "Azure Foundry · rate limits" },
+  "bridge-azure-allocation": { connectionId: "bridge-azure-allocation", kind: "azure-allocation", label: "Azure Foundry · allocation" },
+} as const;
 
 export const isAllocationEpoch = (value: unknown): value is string | null =>
   value === null || (typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value));
 
-export const POLLED_PROVIDER_IDS = BRIDGE_PROVIDER_IDS.filter((id) => id !== AZURE_OBSERVATION.id);
+export const POLLED_PROVIDER_IDS = BRIDGE_PROVIDER_IDS;
 
 /** Exa exposes team credits only to a Team Management service key. */
 export const EXA_TEAM_KEY_MESSAGE =
@@ -91,7 +96,7 @@ export const BridgeTiming = {
   staleAfterMs: 600_000,
 } as const;
 
-export const bridgeMinimums = (version: 1 | 2 = 2): Partial<Record<BridgeProviderId, number>> => {
+export const bridgeMinimums = (version: 1 | 2 | 3 = 3): Partial<Record<BridgeProviderId, number>> => {
   const result: Partial<Record<BridgeProviderId, number>> = {};
   for (const id of bridgeProviderIds(version)) result[id] = BridgeTiming.fetchIntervalMs;
   return result;

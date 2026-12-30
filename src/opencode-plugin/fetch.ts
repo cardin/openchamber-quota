@@ -66,7 +66,12 @@ export const errorEntry = (row: BridgeProviderRow, error: QuotaError): ProviderS
 
 export const okEntry = (
   row: BridgeProviderRow,
-  result: { windows: ProviderSnapshot["windows"]; caps: ProviderSnapshot["caps"]; balances: ProviderSnapshot["balances"] },
+  result: {
+    windows: ProviderSnapshot["windows"];
+    caps: ProviderSnapshot["caps"];
+    balances: ProviderSnapshot["balances"];
+    note?: string;
+  },
   now: number,
 ): ProviderSnapshot => ({
   connectionId: row.connectionId,
@@ -76,6 +81,7 @@ export const okEntry = (
   windows: result.windows,
   caps: result.caps,
   balances: result.balances,
+  ...(result.note ? { note: result.note } : {}),
   fetchedAt: new Date(now).toISOString(),
   refreshing: false,
 });
@@ -90,7 +96,7 @@ export const fetchProvider = async (
   context: AdapterContext,
 ): Promise<ProviderSnapshot> => {
   if (!outcome.ok) return missingEntry(row, outcome);
-  if (row.kind === "azure-foundry" || row.kind === "azure-allocation") {
+  if (row.kind === "azure-cost") {
     return errorEntry(row, { code: "provider_error", message: "Unsupported credential adapter." });
   }
   const adapter = ADAPTERS[row.kind];

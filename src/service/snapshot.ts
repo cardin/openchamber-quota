@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  AZURE_ALLOCATION,
-  AZURE_OBSERVATION,
+  AZURE_COST,
   BRIDGE_PROVIDERS,
   isBridgeConnectionId,
 } from "../core/bridge.ts";
@@ -37,7 +36,7 @@ type Deps = {
 type CacheFile = Snapshot & {
   bridgeConnected?: boolean;
   bridgePublication?: number;
-  bridgeVersion?: 1 | 2;
+  bridgeVersion?: 1 | 2 | 3;
   allocationEpoch?: string | null;
   lastSuccess?: Record<string, ProviderSnapshot>;
 };
@@ -49,7 +48,7 @@ export class SnapshotService {
   private readonly now: () => number;
   private readonly bridge: BridgeService;
   private bridgeConnected = false;
-  private bridgeVersion: 1 | 2 | undefined;
+  private bridgeVersion: 1 | 2 | 3 | undefined;
   private cacheWrites = Promise.resolve();
 
   constructor(private readonly deps: Deps) {
@@ -84,7 +83,9 @@ export class SnapshotService {
         providers.some((provider) => provider.fetchedAt);
       this.bridge.restorePublication(cached.bridgePublication);
       this.bridge.restoreAllocationEpoch(cached.allocationEpoch);
-      if (cached.bridgeVersion === 1 || cached.bridgeVersion === 2) this.bridgeVersion = cached.bridgeVersion;
+      if (cached.bridgeVersion === 1 || cached.bridgeVersion === 2 || cached.bridgeVersion === 3) {
+        this.bridgeVersion = cached.bridgeVersion;
+      }
       const success = (provider: ProviderSnapshot): ProviderSnapshot => ({
         ...structuredClone(provider),
         error: undefined,
@@ -129,9 +130,10 @@ export class SnapshotService {
   bridgeProviders(): ProviderSnapshot[] {
     this.ensureBridgeProviders();
     return BRIDGE_PROVIDERS.map((row) => {
-      const entry = structuredClone(this.providers.get(row.connectionId)!);
-      if (row.id === AZURE_OBSERVATION.id) entry.refreshing = false;
-      return entry;
+      if (row.id === AZURE_COST.id && (this.bridgeVersion === 1 || this.bridgeVersion === 2)) {
+        return notConfiguredEntry(row);
+      }
+      return structuredClone(this.providers.get(row.connectionId)!);
     });
   }
 
@@ -142,11 +144,11 @@ export class SnapshotService {
     }
     const pending = this.bridge.pending();
     const providers = BRIDGE_PROVIDERS.map((row) => {
+      if (row.id === AZURE_COST.id && (this.bridgeVersion === 1 || this.bridgeVersion === 2)) {
+        return notConfiguredEntry(row);
+      }
       const entry = this.providers.get(row.connectionId)!;
-      const azure = row.id === AZURE_OBSERVATION.id || row.id === AZURE_ALLOCATION.id;
-      if (azure && this.bridgeVersion === 1) return notConfiguredEntry(row);
-      const refreshing = pending && row.id !== AZURE_OBSERVATION.id;
-      const current = entry.refreshing === refreshing ? entry : { ...entry, refreshing };
+      const current = entry.refreshing === pending ? entry : { ...entry, refreshing: pending };
       if (current.state === "ok" && !current.error && isStaleSample(current, this.now())) {
         return {
           ...current,
@@ -243,15 +245,15 @@ export class SnapshotService {
   ): Promise<"changed" | "same" | "conflict"> {
     const change = this.bridge.changeAllocationEpoch(previous, epoch);
     if (change === "changed") {
-      this.providers.set(AZURE_ALLOCATION.connectionId, notConfiguredEntry(AZURE_ALLOCATION));
-      this.lastSuccess.delete(AZURE_ALLOCATION.connectionId);
+      this.providers.set(AZURE_COST.connectionId, notConfiguredEntry(AZURE_COST));
+      this.lastSuccess.delete(AZURE_COST.connectionId);
       this.generatedAt = new Date(this.now()).toISOString();
       await this.saveCache();
     }
     return change;
   }
 
-  async bridgeState(version: 1 | 2 = 2): Promise<BridgeState> {
+  async bridgeState(version: 1 | 2 | 3 = 3): Promise<BridgeState> {
     if (this.bridge.isExpired()) {
       this.markUnavailable(bridgeUnavailableMessage);
       await this.saveCache();
@@ -266,8 +268,8 @@ export class SnapshotService {
       const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
       const payload = {
         ...this.getSnapshot(),
-        // Preserve Azure cache while a staggered v1 peer is serving the UI.
-        ...(this.bridgeVersion === 1 ? { providers: this.bridgeProviders() } : {}),
+        // Hide Azure cost while a legacy v1/v2 peer is serving the bridge.
+        ...(this.bridgeVersion === 1 || this.bridgeVersion === 2 ? { providers: this.bridgeProviders() } : {}),
         bridgeConnected: this.bridgeConnected,
         bridgePublication: this.bridge.lastPublication(),
         bridgeVersion: this.bridgeVersion,

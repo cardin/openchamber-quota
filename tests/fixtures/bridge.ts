@@ -60,31 +60,20 @@ export const bridgeProviderFixture = (
       refreshing: false,
     };
   }
-  if (row.id === "azure-allocation") {
-    return {
-      connectionId: row.connectionId,
-      kind: row.kind,
-      label: row.label,
-      state: "ok",
-      windows: [],
-      caps: [{ id: "OpenAI.GlobalStandard.gpt-4o", label: "OpenAI.GlobalStandard.gpt-4o", used: 2, limit: 10, unit: "quota units" }],
-      balances: [],
-      fetchedAt: new Date(NOW).toISOString(),
-      refreshing: false,
-    };
-  }
-  if (row.id === "azure") {
+  if (row.id === "azure-cost") {
     return {
       connectionId: row.connectionId,
       kind: row.kind,
       label: row.label,
       state: "ok",
       windows: [{
-        id: "tokens", label: "Tokens", remainingPercent: 50,
-        used: { value: 500, unit: "tokens" }, limit: { value: 1000, unit: "tokens" },
+        id: "monthly-budget", label: "Monthly budget", remainingPercent: 50,
+        resetAt: RESET, durationSeconds: 30 * 86_400,
+        used: { value: 400, unit: "USD" }, limit: { value: 800, unit: "USD" },
       }],
       caps: [],
       balances: [],
+      note: "Azure cost data can lag; recent usage may be missing and budget left may be overstated.",
       fetchedAt: new Date(NOW).toISOString(),
       refreshing: false,
     };
@@ -119,12 +108,12 @@ export const bridgeSnapshotFixture = (
   providers: ProviderSnapshot[] = bridgeProviders(),
   allocationEpoch: string | null = null,
 ): BridgeSnapshot => ({
-  version: 2,
+  version: 3,
   serverId,
   requestId,
   generatedAt: new Date(NOW + 5_000).toISOString(),
-  providers: providers.map((provider) => provider.kind === "azure-allocation" && !allocationEpoch && provider.state === "ok"
-    ? bridgeProviderFixture(7, "unconfigured")
+  providers: providers.map((provider) => provider.kind === "azure-cost" && !allocationEpoch && provider.state === "ok"
+    ? bridgeProviderFixture(BRIDGE_PROVIDERS.findIndex((row) => row.id === "azure-cost"), "unconfigured")
     : provider),
   allocationEpoch,
 });

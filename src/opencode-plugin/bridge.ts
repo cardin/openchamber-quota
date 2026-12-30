@@ -17,9 +17,9 @@ export type Discovery =
 export const isBridgeState = (value: unknown): value is BridgeState => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const state = value as Record<string, unknown>;
-  if ((state.version !== 1 && state.version !== 2) || typeof state.serverId !== "string") return false;
+  if ((state.version !== 1 && state.version !== 2 && state.version !== 3) || typeof state.serverId !== "string") return false;
   if (!hasBridgeProviderSet(state.providers, state.version)) return false;
-  if (state.version === 2 ? !isAllocationEpoch(state.allocationEpoch) : "allocationEpoch" in state) return false;
+  if (state.version >= 2 ? !isAllocationEpoch(state.allocationEpoch) : "allocationEpoch" in state) return false;
   if (typeof state.refreshRequested !== "boolean") return false;
   if (state.refreshRequested) {
     if (typeof state.requestId !== "string" || !state.requestId || state.requestId.length > 200 ||
@@ -94,8 +94,11 @@ export const fetchState = async (
   timeoutMs = 2_000,
 ): Promise<BridgeState | null> => {
   try {
-    const version = descriptor.protocol ?? 1;
-    const route = version === 2 ? "/bridge/state?version=2" : "/bridge/state";
+    // A current service advertises v3. Against a released v0.6 service
+    // (protocol 2 without v3), use its v1 six-provider contract instead of
+    // the removed Azure quota rows. Older v1 services also use v1.
+    const version: 1 | 2 | 3 = descriptor.protocols?.includes(3) ? 3 : 1;
+    const route = version === 3 ? "/bridge/state?version=3" : "/bridge/state";
     const body = await request(descriptor, route, { method: "GET" }, timeoutMs,
       (response) => response.status === 200 ? response.json() as Promise<unknown> : null);
     if (!isBridgeState(body) || body.serverId !== descriptor.serverId || body.version !== version) return null;
@@ -105,13 +108,13 @@ export const fetchState = async (
   }
 };
 
-export const postAllocationEpoch = async (
+export const postAzureScope = async (
   descriptor: BridgeDescriptor,
   previous: string | null,
   epoch: string | null,
 ): Promise<boolean> => {
   try {
-    return await request(descriptor, "/bridge/allocation-scope", {
+    return await request(descriptor, "/bridge/azure-scope", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ previous, epoch }),

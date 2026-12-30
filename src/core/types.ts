@@ -5,8 +5,7 @@ export const PROVIDER_KINDS = [
   "openrouter",
   "tavily",
   "opencode-zen",
-  "azure-foundry",
-  "azure-allocation",
+  "azure-cost",
 ] as const;
 
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -64,6 +63,7 @@ export type ProviderSnapshot = {
   windows: QuotaWindow[];
   caps: Cap[];
   balances: Balance[];
+  note?: string;
   fetchedAt?: string;
   refreshing: boolean;
   error?: QuotaError;
@@ -167,7 +167,8 @@ export type BridgeProviderId =
   | "tavily"
   | "exa"
   | "azure"
-  | "azure-allocation";
+  | "azure-allocation"
+  | "azure-cost";
 
 export type BridgeDescriptor = {
   version: 1;
@@ -176,12 +177,14 @@ export type BridgeDescriptor = {
   token: string;
   providers: BridgeProviderId[];
   createdAt: string;
-  /** Advertises v2 negotiation while leaving the v1 file readable. */
+  /** Keeps released v2 peers able to read the descriptor. */
   protocol?: 2;
+  /** Protocols advertised by a current service, including v3 Azure cost. */
+  protocols?: (1 | 2 | 3)[];
 };
 
 export type BridgeState = {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   serverId: string;
   providers: BridgeProviderId[];
   refreshRequested: boolean;
@@ -193,7 +196,7 @@ export type BridgeState = {
 };
 
 export type BridgeSnapshot = {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   serverId: string;
   requestId: string | null;
   generatedAt: string;

@@ -13,7 +13,7 @@ import { DEFAULT_SELECTION, type ProviderSnapshot } from "../../src/core/types.t
 import { renderProvider } from "../../src/section/view/window.ts";
 
 describe("US1 integration", () => {
-  test("an installed six-provider cache survives the Azure provider expansion", async () => {
+  test("an installed six-provider cache survives the Azure cost provider addition", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "quota-int-azure-upgrade-"));
     try {
       const baseline = bridgeProviders().slice(0, 6);
@@ -26,11 +26,46 @@ describe("US1 integration", () => {
       const service = new SnapshotService({ dataDir: dir, now: () => NOW });
       await service.loadCache();
       const snapshot = service.getSnapshot();
-      expect(snapshot.providers).toHaveLength(8);
+      expect(snapshot.providers).toHaveLength(7);
       expect(snapshot.providers.slice(0, 6).map((provider) => provider.fetchedAt)).toEqual(
         baseline.map((provider) => provider.fetchedAt),
       );
-      expect(snapshot.providers.slice(6).map((provider) => provider.state)).toEqual(["unconfigured", "unconfigured"]);
+      expect(snapshot.providers.slice(6).map((provider) => provider.kind)).toEqual(["azure-cost"]);
+      expect(snapshot.providers.slice(6).map((provider) => provider.state)).toEqual(["unconfigured"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("old Azure quota cache entries are dropped without showing leftover rows", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-int-azure-old-cache-"));
+    try {
+      const baseline = bridgeProviders().slice(0, 6);
+      await writeFile(path.join(dir, "cache.json"), JSON.stringify({
+        version: 1,
+        generatedAt: new Date(NOW).toISOString(),
+        providers: [
+          ...baseline,
+          { connectionId: "bridge-azure-foundry", kind: "azure-foundry", label: "Azure Foundry · rate limits",
+            state: "ok", windows: [{ id: "tokens", label: "Tokens", remainingPercent: 50, resetAt: new Date(NOW).toISOString() }],
+            caps: [], balances: [], fetchedAt: new Date(NOW).toISOString(), refreshing: false },
+          { connectionId: "bridge-azure-allocation", kind: "azure-allocation", label: "Azure Foundry · allocation",
+            state: "ok", windows: [], caps: [{ id: "meter", label: "meter", used: 1, limit: 2, unit: "quota units" }],
+            balances: [], fetchedAt: new Date(NOW).toISOString(), refreshing: false },
+        ],
+        bridgeConnected: true,
+        bridgeVersion: 2,
+      }));
+      const service = new SnapshotService({ dataDir: dir, now: () => NOW });
+      await service.loadCache();
+      const providers = service.getSnapshot().providers;
+      expect(providers.map((entry) => entry.connectionId)).not.toContain("bridge-azure-foundry");
+      expect(providers.map((entry) => entry.connectionId)).not.toContain("bridge-azure-allocation");
+      expect(providers).toHaveLength(7);
+      expect(providers[6]).toMatchObject({ connectionId: "bridge-azure-cost", kind: "azure-cost", state: "unconfigured" });
+      expect(providers.slice(0, 6).map((entry) => entry.fetchedAt)).toEqual(
+        baseline.map((entry) => entry.fetchedAt),
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -132,8 +167,7 @@ describe("US1 integration", () => {
         "bridge-codex",
         "bridge-tavily",
         "bridge-exa",
-        "bridge-azure-foundry",
-        "bridge-azure-allocation",
+        "bridge-azure-cost",
       ]);
       expect(before.providers.find((entry) => entry.connectionId === "bridge-codex")?.state).toBe(
         "unconfigured",

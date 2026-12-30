@@ -1,6 +1,6 @@
 {
   "name": "openchamber-quota-display",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -37,24 +37,6 @@
             "type": "string",
             "description": "OpenChamber server to bind when several servers run on this machine. Leave empty to bind when only one server is live.",
             "placeholder": "64-character server ID"
-          },
-          {
-            "id": "azureQuotaSubscription",
-            "label": "Azure quota subscription",
-            "type": "string",
-            "description": "Optional: subscription ID for Azure regional allocation. Falls back to AZURE_QUOTA_SUBSCRIPTION; leave all effective Azure fields blank to disable."
-          },
-          {
-            "id": "azureQuotaRegion",
-            "label": "Azure quota region",
-            "type": "string",
-            "description": "Azure location slug for regional allocation, for example eastus2. Falls back to AZURE_QUOTA_REGION."
-          },
-          {
-            "id": "azureQuotaMeters",
-            "label": "Azure quota meters",
-            "type": "string",
-            "description": "One to eight comma-separated model/SKU meter names, for example OpenAI.GlobalStandard.gpt-4o. Falls back to AZURE_QUOTA_METERS. See the README for meter discovery."
           }
         ]
       }

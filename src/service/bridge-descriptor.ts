@@ -71,6 +71,7 @@ export class BridgeDescriptorWriter {
       token: randomBytes(32).toString("hex"),
       providers: [...LEGACY_BRIDGE_PROVIDER_IDS],
       protocol: 2,
+      protocols: [1, 2, 3],
       createdAt: new Date(now()).toISOString(),
     };
   }

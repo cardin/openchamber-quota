@@ -112,17 +112,18 @@ export const handleRequest = async (
     return json(200, result.envelope);
   }
   if (method === "GET" && url.pathname === "/bridge/state") {
-    if (url.search && url.search !== "?version=2") return error(400, "bad_request", "Unsupported bridge state version.");
-    return json(200, await deps.snapshot.bridgeState(url.search ? 2 : 1));
+    const version = url.search === "" ? 1 : url.search === "?version=2" ? 2 : url.search === "?version=3" ? 3 : null;
+    if (version === null) return error(400, "bad_request", "Unsupported bridge state version.");
+    return json(200, await deps.snapshot.bridgeState(version));
   }
-  if (method === "POST" && url.pathname === "/bridge/allocation-scope") {
+  if (method === "POST" && (url.pathname === "/bridge/azure-scope" || url.pathname === "/bridge/allocation-scope")) {
     const body = readBody(request.body);
     if (url.search || !body || Object.keys(body).length !== 2 ||
         !isAllocationEpoch(body.previous) || !isAllocationEpoch(body.epoch)) {
-      return error(400, "bad_request", "Invalid Azure allocation scope change.");
+      return error(400, "bad_request", "Invalid Azure scope change.");
     }
     const result = await deps.snapshot.updateAllocationEpoch(body.previous, body.epoch);
-    if (result === "conflict") return error(409, "conflict", "Azure allocation configuration changed.");
+    if (result === "conflict") return error(409, "conflict", "Azure scope configuration changed.");
     if (result === "changed") deps.onEvent?.(QUOTA_EVENTS.snapshot);
     return json(200, { accepted: true });
   }

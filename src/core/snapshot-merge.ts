@@ -1,4 +1,4 @@
-import { AZURE_ALLOCATION, AZURE_OBSERVATION, BRIDGE_PROVIDERS, BridgeTiming } from "./bridge.ts";
+import { BRIDGE_PROVIDERS, BridgeTiming } from "./bridge.ts";
 import type { ProviderSnapshot, QuotaError } from "./types.ts";
 
 export type MergeState = {
@@ -92,26 +92,16 @@ export const mergeBridgeResult = (
       }
     }
     if (provider.state === "ok") {
-      if (row.id === AZURE_OBSERVATION.id && sample?.fetchedAt && provider.fetchedAt &&
-          Date.parse(provider.fetchedAt) < Date.parse(sample.fetchedAt)) continue;
       const fresh = clone(provider);
       current[row.connectionId] = fresh;
       lastSuccess[row.connectionId] = clone(fresh);
       continue;
     }
     if (provider.state === "unconfigured") {
-      if (row.id === AZURE_ALLOCATION.id) delete lastSuccess[row.connectionId];
       current[row.connectionId] = clone(provider);
       continue;
     }
     if (provider.state === "error" || provider.state === "loading") {
-      // An explicit authorization/configuration failure must not revive caps.
-      // Scope changes themselves invalidate old caps before acquisition.
-      if (row.id === AZURE_ALLOCATION.id && !transient(provider.error)) {
-        delete lastSuccess[row.connectionId];
-        current[row.connectionId] = clone(provider);
-        continue;
-      }
       const rejected = previous?.state === "unconfigured" || previous?.error?.code === "auth";
       if (rejected) {
         // A bridge-level placeholder says nothing new about the credential.
@@ -189,7 +179,7 @@ export const markBridgePending = (state: MergeState, pending: boolean): MergeSta
   for (const row of BRIDGE_PROVIDERS) {
     const existing = current[row.connectionId];
     if (!existing) continue;
-    current[row.connectionId] = { ...existing, refreshing: pending && row.id !== AZURE_OBSERVATION.id };
+    current[row.connectionId] = { ...existing, refreshing: pending };
   }
   return { current, lastSuccess: state.lastSuccess };
 };

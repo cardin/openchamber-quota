@@ -171,7 +171,7 @@ describe("plugin bridge contract", () => {
       for (const row of payload.providers) {
         expect(providers.find((entry) => entry.connectionId === row.connectionId)?.state).toBe(row.state);
       }
-      expect(providers).toHaveLength(8);
+      expect(providers).toHaveLength(7);
 
       const settings = await handleRequest(deps, request("GET", "/settings"));
       expect(settings.status).toBe(200);
