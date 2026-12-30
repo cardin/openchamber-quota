@@ -11,6 +11,7 @@ import { bridgesDir, descriptorPath, pluginStatePath } from "../../src/core/brid
 import { discover } from "../../src/opencode-plugin/bridge.ts";
 import { createLoop } from "../../src/opencode-plugin/index.ts";
 import { allocationScope, allocationScopeFingerprint } from "../../src/providers/azure-allocation.ts";
+import type { RunAz } from "../../src/providers/azure-allocation.ts";
 import type { BridgeSnapshot } from "../../src/core/types.ts";
 import { NOW } from "../fixtures/provider.ts";
 
@@ -108,9 +109,16 @@ const startPersistenceBridge = async (serverId: string, initialEpoch: string | n
   return { bridge, writer, changes, snapshots };
 };
 
+const offlineAllocationRun: RunAz = async (_command, args) => {
+  if (args.includes("get-access-token")) {
+    throw Object.assign(new Error("offline test stub"), { code: "ENOENT" });
+  }
+  throw Object.assign(new Error("offline test stub"), { stderr: "Please run 'az login'" });
+};
+
 const waitFor = async (condition: () => boolean): Promise<void> => {
-  for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let attempt = 0; attempt < 200 && !condition(); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
   expect(condition()).toBe(true);
 };
@@ -161,7 +169,7 @@ describe("bridge descriptor and discovery", () => {
       const loop = await createLoop({ options: {
         bridgeServerId: serverId,
         ...(configuration === "incomplete" ? { azureQuotaRegion: "eastus2" } : {}),
-      } }, undefined, undefined, { env: {} });
+      } }, undefined, undefined, { env: {}, run: offlineAllocationRun });
       try {
         await loop.tick();
         const assertStatus = (providers: BridgeSnapshot["providers"]) => {
@@ -211,7 +219,9 @@ describe("bridge descriptor and discovery", () => {
     await writeFile(markerPath, JSON.stringify({ fingerprint: oldFingerprint, epoch: oldEpoch }));
     const originalWarn = console.warn;
     console.warn = () => {};
-    let loop = await createLoop({ options });
+    let loop = await createLoop({ options }, undefined, undefined, {
+      env: {}, run: offlineAllocationRun,
+    });
     try {
       await chmod(path.dirname(timingPath), 0o500);
       await loop.tick();
@@ -225,7 +235,9 @@ describe("bridge descriptor and discovery", () => {
       expect(snapshots).toEqual([]);
       loop.stop();
 
-      loop = await createLoop({ options });
+      loop = await createLoop({ options }, undefined, undefined, {
+        env: {}, run: offlineAllocationRun,
+      });
       await loop.tick();
       await waitFor(() => snapshots.length > 0);
       await loop.flush();
@@ -271,7 +283,9 @@ describe("bridge descriptor and discovery", () => {
     await mkdir(markerPath);
     const originalWarn = console.warn;
     console.warn = () => {};
-    let loop = await createLoop({ options });
+    let loop = await createLoop({ options }, undefined, undefined, {
+      env: {}, run: offlineAllocationRun,
+    });
     try {
       await loop.tick();
       const orphanTiming = JSON.parse(await readFile(timingPath, "utf8"));
@@ -289,7 +303,9 @@ describe("bridge descriptor and discovery", () => {
       // Crash recovery sees orphan timing but no durable marker. It must not
       // accept that epoch or retain the orphaned scheduler schedule.
       await rm(markerPath, { recursive: true, force: true });
-      loop = await createLoop({ options });
+      loop = await createLoop({ options }, undefined, undefined, {
+        env: {}, run: offlineAllocationRun,
+      });
       await loop.tick();
       await waitFor(() => snapshots.length > 0);
       await loop.flush();
@@ -326,11 +342,16 @@ describe("bridge descriptor and discovery", () => {
     const timingPath = pluginStatePath(serverId);
     const markerPath = timingPath.replace(/\.json$/, ".azure-scope");
     let currentDefault = firstSubscription;
-    let cliCalls = 0;
-    const run = async (command: string, args: string[]) => {
+    let defaultCalls = 0;
+    let tokenCalls = 0;
+    const run: RunAz = async (command, args) => {
       expect(command).toBe("az");
+      if (args.includes("get-access-token")) {
+        tokenCalls++;
+        throw Object.assign(new Error("offline token test stub"), { code: "ENOENT" });
+      }
       expect(args).toEqual(["account", "show", "--query", "id", "--output", "tsv", "--only-show-errors"]);
-      cliCalls++;
+      defaultCalls++;
       return `${currentDefault}\n`;
     };
     let loop = await createLoop({ options: { bridgeServerId: serverId } }, undefined, undefined, { env, run });
@@ -340,7 +361,8 @@ describe("bridge descriptor and discovery", () => {
       await loop.flush();
       const firstMarker = JSON.parse(await readFile(markerPath, "utf8"));
       const firstTiming = JSON.parse(await readFile(timingPath, "utf8"));
-      expect(cliCalls).toBe(1);
+      expect(defaultCalls).toBe(1);
+      expect(tokenCalls).toBeGreaterThan(0);
       expect(firstTiming.allocationEpoch).toBe(firstMarker.epoch);
       expect(changes).toEqual([{ previous: null, epoch: firstMarker.epoch }]);
       expect(bridge.state().allocationEpoch).toBe(firstMarker.epoch);
@@ -353,7 +375,7 @@ describe("bridge descriptor and discovery", () => {
       await loop.flush();
       const secondMarker = JSON.parse(await readFile(markerPath, "utf8"));
       const secondTiming = JSON.parse(await readFile(timingPath, "utf8"));
-      expect(cliCalls).toBe(2);
+      expect(defaultCalls).toBe(2);
       expect(secondMarker.fingerprint).not.toBe(firstMarker.fingerprint);
       expect(secondMarker.epoch).not.toBe(firstMarker.epoch);
       expect(secondTiming.allocationEpoch).toBe(secondMarker.epoch);

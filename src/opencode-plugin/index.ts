@@ -29,9 +29,10 @@ import type { AzureSessionHooks, ObservedAzureQuota } from "./azure-observation.
 import {
   allocationScopeFingerprint,
   fetchAzureAllocation,
+  getAzureArmToken,
   resolveAllocationScope,
 } from "../providers/azure-allocation.ts";
-import type { AllocationResolutionOptions } from "../providers/azure-allocation.ts";
+import type { AllocationResolutionOptions, AllocationScope } from "../providers/azure-allocation.ts";
 import { assertAdapterResult } from "../providers/validate.ts";
 
 type Transport = (url: string, options: HttpOptions) => Promise<HttpResult>;
@@ -904,9 +905,14 @@ export const createLoop = async (
     if (resolved.kind === "ready") {
       const scope = resolved.scope;
       allocationFingerprint = allocationScopeFingerprint(scope);
+      const { run, platform } = allocationResolution;
+      const getToken = run || platform
+        ? (targetScope: AllocationScope, context: AdapterContext) =>
+            getAzureArmToken(targetScope, context, run, platform)
+        : undefined;
       allocation = async (adapterContext) => {
         try {
-          const result = await fetchAzureAllocation(scope, adapterContext);
+          const result = await fetchAzureAllocation(scope, adapterContext, getToken);
           assertAdapterResult(result);
           return okEntry(AZURE_ALLOCATION, result, adapterContext.now());
         } catch (error) {
