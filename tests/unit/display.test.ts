@@ -446,6 +446,98 @@ describe("display", () => {
     expect(html).toContain('data-historical="true"');
     expect(html).not.toContain('class="quota-benchmark"');
     expect(html).toContain("five hours old");
+    expect(html).toContain('<span class="quota-reset" title="Last known reset in 7h">7h</span>');
+  });
+
+  test("Azure cached ok row with a 429 error keeps its known future reset countdown", () => {
+    const resetAt = "2026-11-24T00:00:00Z";
+    const base = bridgeProviderFixture(6);
+    const provider = {
+      ...base,
+      fetchedAt: new Date(NOW - 2 * 60 * 60_000).toISOString(),
+      error: {
+        code: "provider_error" as const,
+        message: "Azure rate limited the cost request. Wait before trying again.",
+      },
+      windows: [{ ...base.windows[0]!, resetAt }],
+    };
+    for (const resetTime of ["relative", "absolute"] as const) {
+      const selection = { ...DEFAULT_SELECTION, resetTime };
+      const html = renderProvider(provider, selection, NOW);
+      const short = formatResetShort(resetAt, resetTime, NOW);
+      const full = formatReset(resetAt, resetTime, NOW);
+      const description = resetTime === "absolute"
+        ? `Last known reset on ${full}`
+        : `Last known reset ${full}`;
+      expect(html).toContain("quota-historical");
+      expect(html).toContain('data-historical="true"');
+      expect(html).toContain('class="quota-warning-trigger"');
+      expect(html).toContain("Azure rate limited the cost request");
+      expect(html).not.toContain('class="quota-benchmark"');
+      expect(html).toContain(`<span class="quota-reset" title="${description}">${short}</span>`);
+      expect(html).not.toContain(">past</span>");
+      expect(html).toContain(
+        `aria-label="Monthly last sampled 50% remaining. ${description}"`,
+      );
+    }
+
+    const expired = {
+      ...provider,
+      windows: [{ ...provider.windows[0]!, resetAt: "2026-11-23T11:00:00Z" }],
+    };
+    for (const resetTime of ["relative", "absolute"] as const) {
+      const html = renderProvider(expired, { ...DEFAULT_SELECTION, resetTime }, NOW);
+      expect(html).not.toContain("quota-benchmark");
+      expect(html).not.toContain("Last known");
+      expect(html).toContain(
+        '<span class="quota-reset" title="The reset time has passed.">past</span>',
+      );
+      expect(html).toContain(
+        'aria-label="Monthly last sampled 50% remaining. The reset time has passed."',
+      );
+    }
+  });
+
+  test("non-Azure historical windows retain known reset countdown with last-known context", () => {
+    const base = bridgeProviderFixture(3);
+    const resetAt = base.windows[0]!.resetAt!;
+    const provider = {
+      ...base,
+      fetchedAt: new Date(NOW - 60_000).toISOString(),
+      error: { code: "provider_error" as const, message: "Bridge unavailable." },
+    };
+    for (const resetTime of ["relative", "absolute"] as const) {
+      const selection = { ...DEFAULT_SELECTION, resetTime };
+      const html = renderProvider(provider, selection, NOW);
+      const short = formatResetShort(resetAt, resetTime, NOW);
+      const full = formatReset(resetAt, resetTime, NOW);
+      const description = resetTime === "absolute"
+        ? `Last known reset on ${full}`
+        : `Last known reset ${full}`;
+      expect(html).toContain("quota-historical");
+      expect(html).toContain('data-historical="true"');
+      expect(html).not.toContain("quota-benchmark");
+      expect(html).toContain(`<span class="quota-reset" title="${description}">${short}</span>`);
+      expect(html).not.toContain(">past</span>");
+      expect(html).toContain(
+        `aria-label="5h last sampled 70% remaining. ${description}"`,
+      );
+    }
+    const collapsed = renderProvider(provider, DEFAULT_SELECTION, NOW, true, "primary");
+    expect(collapsed).toContain('data-collapsed-window="primary"');
+    expect(collapsed).toContain(">12h<");
+    expect(collapsed).toContain("Last known reset in 12h");
+
+    const unknownReset = {
+      ...provider,
+      windows: [{ ...base.windows[0]!, resetAt: undefined }],
+    };
+    const unknownHtml = renderProvider(unknownReset, DEFAULT_SELECTION, NOW);
+    expect(unknownHtml).toContain("quota-historical");
+    expect(unknownHtml).toContain('<span class="quota-reset"></span>');
+    expect(unknownHtml).not.toContain("Last known");
+    expect(unknownHtml).not.toContain(">past</span>");
+    expect(unknownHtml).toContain('aria-label="5h last sampled 70% remaining"');
   });
 
   test("provider notes use header info disclosure without hiding actionable warnings", () => {

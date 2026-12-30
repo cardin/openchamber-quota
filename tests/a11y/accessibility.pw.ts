@@ -768,6 +768,117 @@ test("Azure cached cost stays fresh at 20 minutes and 2 hours, then goes histori
   expect(await page.locator(".quota-warning-tooltip").textContent()).toContain("five hours old");
 });
 
+test("Azure cached ok row with a 429 error keeps future reset countdown and last-known semantics", async ({ page }) => {
+  const azureWindow = azureProvider().windows[0]!;
+  const resetAt = azureWindow.resetAt!;
+  const base: ProviderSnapshot = {
+    ...azureProvider(),
+    fetchedAt: new Date(AZURE_NOW - 2 * 60 * 60_000).toISOString(),
+    error: {
+      code: "provider_error",
+      message: "Azure rate limited the cost request. Wait before trying again.",
+    },
+  };
+  for (const selection of [
+    DEFAULT_SELECTION,
+    { ...DEFAULT_SELECTION, resetTime: "absolute" as const },
+  ]) {
+    const short = formatResetShort(resetAt, selection.resetTime, AZURE_NOW);
+    const full = formatReset(resetAt, selection.resetTime, AZURE_NOW);
+    const description = selection.resetTime === "absolute"
+      ? `Last known reset on ${full}`
+      : `Last known reset ${full}`;
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.setContent(panelPage(renderProvider(base, selection, AZURE_NOW)));
+    const provider = page.locator('[data-provider="bridge-azure-cost"]');
+    const row = provider.locator(".quota-row-window");
+    const reset = row.locator(".quota-reset");
+    await expect(row).toHaveClass(/quota-historical/);
+    await expect(row).toHaveAttribute("data-historical", "true");
+    await expect(provider.locator(".quota-warning-trigger")).toHaveCount(1);
+    await expect(provider.locator(".quota-benchmark")).toHaveCount(0);
+    await expect(reset).toBeVisible();
+    await expect(reset).toHaveText(short);
+    await expect(reset).not.toHaveText("past");
+    await expect(reset).toHaveAttribute("title", description);
+    await expect(row.locator(".quota-bar")).toHaveAttribute(
+      "aria-label",
+      `Monthly last sampled 34% remaining. ${description}`,
+    );
+    for (const width of [320, 250]) {
+      await page.setViewportSize({ width, height: 640 });
+      await expect(reset).toBeVisible();
+      const geometry = await page.evaluate(() => {
+        const reset = document.querySelector<HTMLElement>('[data-provider="bridge-azure-cost"] .quota-reset')!;
+        const row = document.querySelector<HTMLElement>('[data-provider="bridge-azure-cost"] .quota-row-window')!;
+        const rect = reset.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        return {
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+          rowLeft: rowRect.left,
+          rowRight: rowRect.right,
+          scrollWidth: reset.scrollWidth,
+          clientWidth: reset.clientWidth,
+        };
+      });
+      expect(geometry.width).toBeGreaterThan(0);
+      expect(geometry.left).toBeGreaterThanOrEqual(geometry.rowLeft - 0.5);
+      expect(geometry.right).toBeLessThanOrEqual(geometry.rowRight + 0.5);
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+      await expect(reset).toHaveText(short);
+    }
+  }
+
+  const expired: ProviderSnapshot = {
+    ...base,
+    windows: [{ ...azureWindow, resetAt: "2026-12-30T08:00:00.000Z" }],
+  };
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.setContent(panelPage(renderProvider(expired, DEFAULT_SELECTION, AZURE_NOW)));
+  const provider = page.locator('[data-provider="bridge-azure-cost"]');
+  const reset = provider.locator(".quota-reset");
+  await expect(provider.locator(".quota-historical")).toHaveCount(1);
+  await expect(provider.locator(".quota-benchmark")).toHaveCount(0);
+  await expect(reset).toHaveText("past");
+  await expect(reset).toHaveAttribute("title", "The reset time has passed.");
+  await expect(provider.locator(".quota-bar")).toHaveAttribute(
+    "aria-label",
+    /last sampled 34% remaining.*The reset time has passed\.$/,
+  );
+
+  const otherBase = otherProvider();
+  const otherResetAt = otherBase.windows[0]!.resetAt!;
+  const other: ProviderSnapshot = {
+    ...otherBase,
+    fetchedAt: new Date(AZURE_NOW - 2 * 60 * 60_000).toISOString(),
+    error: { code: "provider_error", message: "Bridge unavailable." },
+  };
+  for (const selection of [
+    DEFAULT_SELECTION,
+    { ...DEFAULT_SELECTION, resetTime: "absolute" as const },
+  ]) {
+    const short = formatResetShort(otherResetAt, selection.resetTime, AZURE_NOW);
+    const full = formatReset(otherResetAt, selection.resetTime, AZURE_NOW);
+    const description = selection.resetTime === "absolute"
+      ? `Last known reset on ${full}`
+      : `Last known reset ${full}`;
+    await page.setContent(panelPage(renderProvider(other, selection, AZURE_NOW)));
+    const otherProviderRow = page.locator('[data-provider="bridge-openrouter"]');
+    await expect(otherProviderRow.locator(".quota-historical")).toHaveCount(1);
+    await expect(otherProviderRow.locator(".quota-benchmark")).toHaveCount(0);
+    const otherReset = otherProviderRow.locator(".quota-reset");
+    await expect(otherReset).toBeVisible();
+    await expect(otherReset).toHaveText(short);
+    await expect(otherReset).toHaveAttribute("title", description);
+    await expect(otherProviderRow.locator(".quota-bar")).toHaveAttribute(
+      "aria-label",
+      `Primary last sampled 50% remaining. ${description}`,
+    );
+  }
+});
+
 test("Azure cost row stays compact without overlap and wraps its reset when narrow", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.setContent(azurePage(true));
