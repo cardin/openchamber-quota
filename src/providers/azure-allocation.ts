@@ -18,6 +18,44 @@ const METER = /^(?:OpenAI|AIServices)\.[A-Za-z0-9][A-Za-z0-9._-]{0,68}$/;
 
 export type AllocationScope = { subscriptionId: string; region: string; meters: string[] };
 
+export type AllocationScopeResult =
+  | { kind: "disabled" }
+  | { kind: "invalid"; error: HttpError }
+  | { kind: "ready"; scope: AllocationScope };
+
+export type AllocationResolutionOptions = {
+  env?: NodeJS.ProcessEnv;
+  run?: RunAz;
+  platform?: NodeJS.Platform;
+  now?: () => number;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+};
+
+const ALLOCATION_GUIDANCE =
+  "Azure allocation needs a subscription ID, region slug, and 1–8 distinct model/SKU meter names. See the README.";
+
+export const effectiveAllocationFields = (
+  options?: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env,
+): { subscriptionId: string; region: string; rawMeters: string } => {
+  const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+  const pick = (optionKey: string, envKey: string): string =>
+    text(options?.[optionKey]) || text(env?.[envKey]);
+  return {
+    subscriptionId: pick("azureQuotaSubscription", "AZURE_QUOTA_SUBSCRIPTION"),
+    region: pick("azureQuotaRegion", "AZURE_QUOTA_REGION"),
+    rawMeters: pick("azureQuotaMeters", "AZURE_QUOTA_METERS"),
+  };
+};
+
+const allocationMeters = (rawMeters: string): string[] =>
+  rawMeters.split(",").map((meter) => meter.trim());
+
+const validAllocationMeters = (meters: string[]): boolean =>
+  meters.length > 0 && meters.length <= MAX_METERS &&
+  meters.every((meter) => METER.test(meter)) && new Set(meters).size === meters.length;
+
 // This fingerprint stays in the private plugin state. Only a random epoch
 // is sent over the bridge.
 export const allocationScopeFingerprint = ({ subscriptionId, region, meters }: AllocationScope): string =>
@@ -25,29 +63,108 @@ export const allocationScopeFingerprint = ({ subscriptionId, region, meters }: A
     subscriptionId.toLowerCase(), region, [...meters].sort(),
   ])).digest("hex");
 
-export const allocationScope = (options?: Record<string, unknown>): AllocationScope | undefined => {
-  const text = (name: string): string => typeof options?.[name] === "string" ? options[name].trim() : "";
-  const subscriptionId = text("azureQuotaSubscription");
-  const region = text("azureQuotaRegion");
-  const rawMeters = text("azureQuotaMeters");
-  if (!subscriptionId && !region && !rawMeters) return undefined;
-  const meters = rawMeters.split(",").map((meter) => meter.trim());
-  if (!UUID.test(subscriptionId) || !REGION.test(region) || meters.length > MAX_METERS ||
-      meters.some((meter) => !METER.test(meter)) || new Set(meters).size !== meters.length) {
-    throw new HttpError("bad_response",
-      "Azure allocation needs a subscription ID, region slug, and 1–8 distinct model/SKU meter names. See the README.");
+export const allocationScope = (
+  options?: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env,
+): AllocationScope | undefined => {
+  const fields = effectiveAllocationFields(options, env);
+  if (!fields.subscriptionId && !fields.region && !fields.rawMeters) return undefined;
+  const meters = allocationMeters(fields.rawMeters);
+  if (!UUID.test(fields.subscriptionId) || !REGION.test(fields.region) ||
+      !validAllocationMeters(meters)) {
+    throw new HttpError("bad_response", ALLOCATION_GUIDANCE);
   }
-  return { subscriptionId, region, meters };
+  return { subscriptionId: fields.subscriptionId, region: fields.region, meters };
 };
 
 const call = promisify(execFile);
-type RunAz = (command: string, args: string[], options: { timeout: number; signal?: AbortSignal }) => Promise<string>;
+export type RunAz = (
+  command: string,
+  args: string[],
+  options: { timeout: number; signal?: AbortSignal },
+) => Promise<string>;
 const runAz: RunAz = async (command, args, options) => {
   const { stdout } = await call(command, args, {
     ...options, windowsHide: true, maxBuffer: 32 * 1024, encoding: "utf8",
   });
   return stdout;
 };
+
+export const getDefaultAzureSubscription = async (
+  context: { now: () => number; signal?: AbortSignal; deadlineAt?: number },
+  run: RunAz = runAz,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string> => {
+  const timeout = Math.floor(effectiveTimeout({ timeoutMs: 8_000, deadlineAt: context.deadlineAt }, context.now()));
+  if (timeout <= 0 || context.signal?.aborted) {
+    throw new HttpError("timeout", "Azure CLI sign-in check timed out.");
+  }
+  const args = ["account", "show", "--query", "id", "--output", "tsv", "--only-show-errors"];
+  const windows = platform === "win32";
+  let output: string;
+  try {
+    output = await run(windows ? "cmd.exe" : "az",
+      windows ? ["/d", "/s", "/c", "az", ...args] : args, { timeout, signal: context.signal });
+  } catch (error) {
+    const details = asRecord(error);
+    const stderr = typeof details?.stderr === "string" ? details.stderr : "";
+    if (context.signal?.aborted || details?.killed === true || details?.code === "ABORT_ERR") {
+      throw new HttpError("timeout", "Azure CLI sign-in check timed out.");
+    }
+    if (details?.code === "ENOENT" || (windows && /'az' is not recognized/i.test(stderr))) {
+      throw new HttpError("auth", "Install Azure CLI on the OpenCode server, then run az login.");
+    }
+    if (/please run ['"]?az login|AADSTS|interaction_required|no accounts? (?:were )?found|no subscriptions? (?:was |were )?found/i.test(stderr)) {
+      throw new HttpError("auth",
+        "Run az login and select a default Azure subscription on the OpenCode server, then reload the plugin.");
+    }
+    throw new HttpError("provider_error",
+      "Azure CLI could not read the default subscription. Check az login and retry.");
+  }
+  const subscriptionId = output.trim();
+  if (!UUID.test(subscriptionId)) {
+    throw new HttpError("auth",
+      "Azure CLI returned no usable default subscription ID. Run az login or set an Azure quota subscription.");
+  }
+  return subscriptionId;
+};
+
+export const resolveAllocationScope = async (
+  options?: Record<string, unknown>,
+  resolution: AllocationResolutionOptions = {},
+): Promise<AllocationScopeResult> => {
+  const fields = effectiveAllocationFields(options, resolution.env ?? process.env);
+  if (!fields.subscriptionId && !fields.region && !fields.rawMeters) return { kind: "disabled" };
+  if (!fields.region || !fields.rawMeters) {
+    return { kind: "invalid", error: new HttpError("bad_response", ALLOCATION_GUIDANCE) };
+  }
+  const meters = allocationMeters(fields.rawMeters);
+  if (!REGION.test(fields.region) || !validAllocationMeters(meters)) {
+    return { kind: "invalid", error: new HttpError("bad_response", ALLOCATION_GUIDANCE) };
+  }
+  let subscriptionId = fields.subscriptionId;
+  if (!subscriptionId) {
+    try {
+      subscriptionId = await getDefaultAzureSubscription(
+        { now: resolution.now ?? Date.now, signal: resolution.signal, deadlineAt: resolution.deadlineAt },
+        resolution.run ?? runAz,
+        resolution.platform ?? process.platform,
+      );
+    } catch (error) {
+      return {
+        kind: "invalid",
+        error: error instanceof HttpError
+          ? error
+          : new HttpError("provider_error", "Azure CLI could not read the default subscription. Check az login and retry."),
+      };
+    }
+  }
+  if (!UUID.test(subscriptionId)) {
+    return { kind: "invalid", error: new HttpError("bad_response", ALLOCATION_GUIDANCE) };
+  }
+  return { kind: "ready", scope: { subscriptionId, region: fields.region, meters } };
+};
+
 type GetArmToken = (scope: AllocationScope, context: AdapterContext) => Promise<string>;
 
 export const getAzureArmToken = async (
