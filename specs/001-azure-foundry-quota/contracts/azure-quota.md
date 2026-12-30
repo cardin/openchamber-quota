@@ -1,8 +1,0 @@
-# Azure quota contract delta
-
-- Bridge protocol 2 adds fixed `bridge-azure-foundry` (`azure-foundry`) and `bridge-azure-allocation` (`azure-allocation`) entries. The protected descriptor preserves the released six-provider shape and advertises optional `protocol: 2`. Legacy peers exchange exactly the released six; upgraded peers use the exact eight-provider state and publication. Older persisted baseline snapshots remain valid.
-- Passive window IDs are `tokens` and `requests`; the existing `fetchedAt` is when the response was observed. Timing is absent if not known; this data is not a fresh folded headline without a valid reset. No scope identity crosses the bridge.
-- Allocation requires typed plugin options `azureQuotaSubscription`, `azureQuotaRegion`, `azureQuotaMeters` (comma-separated ARM meter names). All blank means disabled; partial/invalid configuration gives guidance without contacting Azure.
-- Before starting acquisition for a changed scope, register the opaque allocation epoch with the v2 service. A previous scope cannot revive its caps or satisfy a newer request; unchanged scope preserves cache.
-- ARM token goes only to `https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.CognitiveServices/locations/{region}/usages?api-version=2025-06-01` and validated same-endpoint continuations; redirect and read-size limits apply. The existing snapshot `caps` array contains normalized selected meters, not the raw ARM payload.
-- See [living interfaces](../../../docs/INTERFACES.md) and [ADR-035](../../../docs/ADR.md#adr-035-separate-azure-inference-rate-limits-from-allocation).
