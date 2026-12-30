@@ -35,8 +35,8 @@ const readBounded = async (
 };
 
 /**
- * HTTPS-only, redirect-rejecting fetch transport shared by the six OpenCode-backed
- * adapters. One cycle AbortSignal and deadline cover sequential fallbacks.
+ * HTTPS-only, redirect-rejecting fetch transport for polled providers.
+ * One cycle AbortSignal and deadline cover sequential reads.
  */
 export const requestJson = async (
   url: string,

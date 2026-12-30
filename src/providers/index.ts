@@ -7,11 +7,11 @@ import { openCodeZenAdapter } from "./opencode-zen.ts";
 import { openRouterAdapter } from "./openrouter.ts";
 import { tavilyAdapter } from "./tavily.ts";
 
-export const ADAPTERS: Record<ProviderKind, Adapter> = {
+export const ADAPTERS = {
   codex: codexAdapter,
   exa: exaAdapter,
   "opencode-go": openCodeGoAdapter,
   "opencode-zen": openCodeZenAdapter,
   openrouter: openRouterAdapter,
   tavily: tavilyAdapter,
-};
+} satisfies Record<Exclude<ProviderKind, "azure-foundry" | "azure-allocation">, Adapter>;

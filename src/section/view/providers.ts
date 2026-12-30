@@ -57,6 +57,8 @@ const statusFor = (provider: ProviderSnapshot): ProviderRowStatus => {
 };
 
 const setupFor = (provider: ProviderSnapshot): string => {
+  if (provider.kind === "azure-foundry") return "Observed from OpenCode inference";
+  if (provider.kind === "azure-allocation") return "Azure CLI sign-in";
   if (provider.kind === "tavily" || provider.kind === "exa") {
     return "OpenCode key or environment";
   }

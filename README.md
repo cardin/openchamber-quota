@@ -42,11 +42,33 @@ If Quotas keeps reporting that the OpenCode plugin is unavailable, check that th
 
 ## Supported providers
 
-**OpenRouter, OpenCode Go, OpenCode Zen, OpenAI, Tavily, and Exa.**
+**OpenRouter, OpenCode Go, OpenCode Zen, OpenAI, Tavily, Exa, and Azure Foundry.**
 
 - OpenCode Go and OpenCode Zen use the one OpenCode sign-in; Go appears when your account has a Go plan
 - OpenAI quota requires a ChatGPT sign-in in OpenCode
 - Exa team credits require a Team Management service key, not a regular search key.
+
+### Azure Foundry
+
+**Rate limits:** Connect the `azure` provider in [OpenCode](https://opencode.ai/docs/providers/#azure) and use it normally. A key or Entra inference sign-in works if the deployment returns Azure rate-limit headers on an ordinary HTTP response. Quotas shows the latest observed primary response, without mixing deployments or sending a probe. A value with unknown reset is shown as historical. Custom endpoints and native WebSocket responses are not observed. OpenCode V2's provider ID is `azure`; `AZURE_RESOURCE_NAME` and legacy `AZURE_COGNITIVE_SERVICES_RESOURCE_NAME` both name the inference resource.
+
+**Regional allocation:** To opt in, open **Settings → Extensions → Quota display** and set **Azure quota subscription** (subscription ID), **Azure quota region** (such as `eastus2`) and **Azure quota meters** (one to eight comma-separated names such as `OpenAI.GlobalStandard.gpt-4o`). In a directly managed OpenCode config, use the [object form of the plugin entry](https://opencode.ai/docs/build/plugins/server/#options), with `package` pointing to the plugin and `options` containing `azureQuotaSubscription`, `azureQuotaRegion`, and `azureQuotaMeters`. Leave all three blank to disable. On the machine running OpenCode, install Azure CLI and sign in to the intended tenant with `az login`. The allocation bar shows how much quota has been assigned to deployments for the selected subscription, region and meter, in Azure's reported quota units. There is no reset. An inference API key cannot authorize this management read.
+
+To check **effective permission** without listing your role memberships, run this in a local shell. Set `AZURE_QUOTA_SUBSCRIPTION` to the intended subscription ID and `AZURE_QUOTA_REGION` to the region slug in that shell first. The command neither changes the Azure account nor prints its ID or token:
+
+```bash
+url="https://management.azure.com/subscriptions/${AZURE_QUOTA_SUBSCRIPTION:?Set the subscription ID}/providers/Microsoft.CognitiveServices/locations/${AZURE_QUOTA_REGION:?Set the region slug}/usages?api-version=2025-06-01"
+if num=$(az rest --method get --subscription "$AZURE_QUOTA_SUBSCRIPTION" --url "$url" \
+  --query 'length(value)' --output tsv --only-show-errors 2>/dev/null); then
+  printf 'Regional usage read succeeded (%s rows on the first page).\n' "$num"
+else
+  printf 'Regional usage read failed. Check the Azure sign-in, subscription and region; see Quota settings for details.\n' >&2
+fi
+```
+
+To discover exact meter names, rerun the same `az rest` command with `` --query 'value[?limit > `0`].name.value' `` instead of `--query 'length(value)'`. Select the model/SKU meter for your deployment type. If Quota settings reports access denied, ask an Azure administrator to grant **Cognitive Services Usages Reader** at the **subscription** scope. An existing subscription **Reader** role also suffices. Resource and resource-group access alone do not grant this read. After signing in or correcting access, refresh Quotas.
+
+When the OpenCode plugin reloads changed allocation settings, it clears the previous reading before checking the new scope. Azure readings appear once both the extension and the OpenCode plugin are updated; during a staggered upgrade the six original providers still refresh.
 
 ## Make it yours
 

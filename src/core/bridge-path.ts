@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { BRIDGE_PROVIDER_IDS } from "./bridge.ts";
-import type { BridgeDescriptor, BridgeProviderId } from "./types.ts";
+import { hasBridgeProviderSet } from "./bridge.ts";
+import type { BridgeDescriptor } from "./types.ts";
 
 const PLATFORM = process.platform;
 
@@ -48,15 +48,8 @@ export const isBridgeDescriptor = (value: unknown): value is BridgeDescriptor =>
   if (typeof entry.token !== "string" || entry.token.length < 16 || entry.token.length > 256) {
     return false;
   }
-  if (!Array.isArray(entry.providers) || entry.providers.length !== BRIDGE_PROVIDER_IDS.length) {
-    return false;
-  }
-  const ids = new Set<BridgeProviderId>();
-  for (const provider of entry.providers) {
-    if (!(BRIDGE_PROVIDER_IDS as readonly unknown[]).includes(provider)) return false;
-    ids.add(provider as BridgeProviderId);
-  }
-  if (ids.size !== BRIDGE_PROVIDER_IDS.length) return false;
+  if (!hasBridgeProviderSet(entry.providers, 1)) return false;
+  if (entry.protocol !== undefined && entry.protocol !== 2) return false;
   return typeof entry.createdAt === "string" && Number.isFinite(Date.parse(entry.createdAt));
 };
 

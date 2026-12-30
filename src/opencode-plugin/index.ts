@@ -2,9 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
-import { BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming, bridgeRowsForIntegration } from "../core/bridge.ts";
+import {
+  AZURE_ALLOCATION, AZURE_OBSERVATION, LEGACY_BRIDGE_PROVIDER_IDS, BRIDGE_PROVIDERS, BridgeTiming,
+  bridgeProviderIds, bridgeRowsForIntegration, hasBridgeProviderSet, isAllocationEpoch,
+} from "../core/bridge.ts";
 import { pluginStatePath } from "../core/bridge-path.ts";
-import { bridgeWaitingMessage } from "../core/snapshot-merge.ts";
+import { bridgeWaitingMessage, notConfiguredEntry } from "../core/snapshot-merge.ts";
 import type {
   BridgeDescriptor,
   BridgeProviderId,
@@ -14,13 +17,17 @@ import type {
 } from "../core/types.ts";
 import type { AdapterContext } from "../providers/types.ts";
 import type { HttpOptions, HttpResult } from "../core/http-error.ts";
-import { errorEntry, fetchProvider } from "./fetch.ts";
+import { errorEntry, fetchProvider, okEntry, toProviderError } from "./fetch.ts";
 import { requestJson } from "./http.ts";
 import { PluginScheduler } from "./scheduler.ts";
 import type { PersistedSchedules, ScheduleReason } from "./scheduler.ts";
-import { discover, fetchState, postSnapshot } from "./bridge.ts";
+import { discover, fetchState, postAllocationEpoch, postSnapshot } from "./bridge.ts";
 import { resolveSelectedCredentials } from "./credentials.ts";
 import type { CredentialOutcome, OpenCodeIntegration } from "./credentials.ts";
+import { observeAzure } from "./azure-observation.ts";
+import type { AzureSessionHooks, ObservedAzureQuota } from "./azure-observation.ts";
+import { allocationScope, allocationScopeFingerprint, fetchAzureAllocation } from "../providers/azure-allocation.ts";
+import { assertAdapterResult } from "../providers/validate.ts";
 
 type Transport = (url: string, options: HttpOptions) => Promise<HttpResult>;
 
@@ -28,8 +35,16 @@ export type LoopDeps = {
   now?: () => number;
   discover: () => Promise<Awaited<ReturnType<typeof discover>>>;
   fetchState: (descriptor: BridgeDescriptor) => Promise<BridgeState | null>;
-  post: (descriptor: BridgeDescriptor, snapshot: BridgeSnapshot) => Promise<"accepted" | "obsolete" | "failed">;
+  post: (
+    descriptor: BridgeDescriptor,
+    snapshot: BridgeSnapshot,
+    timeoutMs?: number,
+  ) => Promise<"accepted" | "obsolete" | "failed">;
   credentials: (id: BridgeProviderId) => Promise<CredentialOutcome>;
+  azureObservation?: () => ProviderSnapshot | undefined;
+  azureAllocation?: ProviderSnapshot | ((context: AdapterContext) => Promise<ProviderSnapshot>);
+  allocationFingerprint?: string;
+  registerAllocation?: (descriptor: BridgeDescriptor, previous: string | null, epoch: string | null) => Promise<boolean>;
   transport?: Transport;
   loadSchedules: () => Promise<PersistedSchedules | undefined>;
   saveSchedules: (state: PersistedSchedules) => Promise<void>;
@@ -48,17 +63,41 @@ export type CycleResult = {
   waiting: BridgeProviderId[];
 };
 
+type PublicationJob = {
+  result: CycleResult;
+  descriptor: BridgeDescriptor;
+  snapshot: BridgeSnapshot;
+  requestId: string | null;
+  deadlineAt: number | null;
+  generation: number;
+  waiters: Array<(result: CycleResult | null) => void>;
+};
+
 export class BridgeLoop {
   private readonly now: () => number;
   private readonly scheduler: PluginScheduler;
   private bound: BridgeDescriptor | null = null;
   private lastState: BridgeState | null = null;
   private lastHandledRequest: string | null = null;
+  private publishedObservation: ProviderSnapshot | undefined;
+  private allocation: PersistedSchedules["allocation"];
+  private allocationDurable = false;
+  private allocationSaveFailureReported = false;
+  private allocationReady = false;
+  private publicationFailureReported = false;
+  private publicationRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private cyclePromise: Promise<CycleResult> | null = null;
+  private cycleDeadlineAt = Number.POSITIVE_INFINITY;
+  private cycleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeContext: AdapterContext | null = null;
+  private publication: Promise<void> | null = null;
+  private publicationActive = false;
+  private publicationQueue: PublicationJob[] = [];
+  private activePublication: PublicationJob | null = null;
   private ticking = false;
   private stopped = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private cycleTimer: ReturnType<typeof setTimeout> | null = null;
+  private scheduleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectMs = 1_000;
   private nextDiscoveryAt = 0;
   private schedulesLoaded = false;
@@ -71,7 +110,7 @@ export class BridgeLoop {
     // Write timing as each provider settles, so a reload between provider
     // completions still sees its floor and Retry-After.
     this.scheduler.observe(() => {
-      void this.deps.saveSchedules(this.scheduler.exportState()).catch(() => undefined);
+      void this.saveSchedules().catch(() => undefined);
     });
   }
 
@@ -90,13 +129,47 @@ export class BridgeLoop {
     this.activeController?.abort();
     this.activeController = null;
     if (this.pollTimer !== null) clearInterval(this.pollTimer);
-    if (this.cycleTimer !== null) clearTimeout(this.cycleTimer);
+    if (this.scheduleTimer !== null) clearTimeout(this.scheduleTimer);
+    if (this.cycleDeadlineTimer !== null) clearTimeout(this.cycleDeadlineTimer);
+    if (this.publicationRetryTimer !== null) clearTimeout(this.publicationRetryTimer);
     this.pollTimer = null;
-    this.cycleTimer = null;
+    this.scheduleTimer = null;
+    this.cycleDeadlineTimer = null;
+    this.publicationRetryTimer = null;
     this.bound = null;
     this.lastState = null;
     this.lastHandledRequest = null;
     this.schedulesLoaded = false;
+    this.allocationReady = false;
+    this.publicationActive = false;
+    this.failQueuedPublications();
+  }
+
+  private failQueuedPublications(): void {
+    const queued = this.publicationQueue.splice(0);
+    for (const job of queued) for (const resolve of job.waiters) resolve(null);
+    this.activePublication?.waiters.forEach((resolve) => resolve(null));
+  }
+
+  private reportPublicationFailure(error: unknown): void {
+    if (this.publicationFailureReported) return;
+    this.publicationFailureReported = true;
+    const code = error && typeof error === "object" && "code" in error &&
+      typeof (error as { code?: unknown }).code === "string"
+      ? ` (${(error as { code: string }).code})`
+      : "";
+    console.warn(`Quota bridge publication deferred${code}; will retry on a later refresh discovery.`);
+  }
+
+  private schedulePublicationRetry(): void {
+    if (this.stopped || this.publicationRetryTimer !== null) return;
+    this.publicationActive = true;
+    this.publicationRetryTimer = setTimeout(() => {
+      this.publicationRetryTimer = null;
+      if (this.stopped) return;
+      this.schedulePublicationDrain();
+    }, Math.max(1, this.deps.pollMs ?? BridgeTiming.statePollMs));
+    this.publicationRetryTimer.unref?.();
   }
 
   /**
@@ -106,15 +179,18 @@ export class BridgeLoop {
    */
   private scheduleNextCycle(): void {
     if (this.stopped || !this.bound) return;
-    if (this.cycleTimer !== null) clearTimeout(this.cycleTimer);
+    if (this.cycleDeadlineTimer !== null) return;
+    if (this.scheduleTimer !== null) clearTimeout(this.scheduleTimer);
     const now = this.now();
     const interval = this.deps.intervalMs ?? BridgeTiming.fetchIntervalMs;
-    const delay = Math.max(1, Math.min(interval, this.scheduler.earliestDue(now) - now));
-    this.cycleTimer = setTimeout(() => {
-      this.cycleTimer = null;
+    const allocationEnabled = this.bound.protocol === 2 && typeof this.deps.azureAllocation === "function";
+    const due = this.scheduler.earliestDue(now, allocationEnabled ? undefined : AZURE_ALLOCATION.id);
+    const delay = Math.max(1, Math.min(interval, due - now));
+    this.scheduleTimer = setTimeout(() => {
+      this.scheduleTimer = null;
       void this.trigger(null).catch(() => undefined);
     }, delay);
-    this.cycleTimer.unref?.();
+    this.scheduleTimer.unref?.();
   }
 
   boundServerId(): string | null {
@@ -154,18 +230,74 @@ export class BridgeLoop {
       // server id; that is still a new binding for this loop.
       const firstBind = this.bound === null ||
         !this.schedulesLoaded ||
-        this.bound.serverId !== discovery.descriptor.serverId;
+        this.bound.serverId !== discovery.descriptor.serverId ||
+        this.bound.token !== discovery.descriptor.token ||
+        this.bound.protocol !== discovery.descriptor.protocol;
       if (firstBind) {
         const schedules = await this.deps.loadSchedules();
         if (this.stopped || generation !== this.generation) return;
+        this.generation++;
+        this.failQueuedPublications();
+        this.activeController?.abort();
+        this.cyclePromise = null;
         this.scheduler.reset();
         this.scheduler.importState(schedules);
         this.scheduler.clampNextAllowed(BridgeTiming.fetchIntervalMs);
+        this.prepareAllocation(
+          discovery.state.version,
+          schedules?.allocation,
+          schedules?.allocationRecovery === true,
+        );
         this.schedulesLoaded = true;
         this.lastHandledRequest = null;
+        this.publishedObservation = undefined;
+        this.allocationReady = false;
       }
       this.bound = discovery.descriptor;
       this.lastState = discovery.state;
+      const desiredEpoch = this.allocation?.epoch ?? null;
+      let serviceEpoch = discovery.state.allocationEpoch ?? null;
+      const checkingScope = discovery.state.version === 2 &&
+        (serviceEpoch !== desiredEpoch || !this.allocationDurable);
+      const initializing = !this.allocationReady;
+      if (checkingScope && this.deps.registerAllocation) {
+        this.allocationReady = false;
+        const activeGeneration = this.generation;
+        const stillOwned = async (): Promise<boolean> =>
+          !this.stopped && activeGeneration === this.generation &&
+          (!this.deps.ownsLock || await this.stillOwnsLock()) &&
+          !this.stopped && activeGeneration === this.generation;
+        // Clear a previously exposed scope before any persistence attempt.
+        // This prevents stale caps remaining visible if saving the new epoch
+        // fails; the new epoch is never registered before its marker is
+        // durably stored and verified.
+        if (serviceEpoch !== null && serviceEpoch !== desiredEpoch) {
+          if (!await stillOwned()) return;
+          if (!await this.deps.registerAllocation(discovery.descriptor, serviceEpoch, null)) return;
+          if (!await stillOwned()) return;
+          serviceEpoch = null;
+          this.lastHandledRequest = null;
+        }
+        if (!this.allocationDurable) {
+          if (!await stillOwned()) return;
+          try {
+            await this.saveSchedules();
+          } catch (error) {
+            if (await stillOwned()) this.reportAllocationSaveFailure(error);
+            return;
+          }
+          if (!await stillOwned()) return;
+          this.allocationDurable = true;
+          this.allocationSaveFailureReported = false;
+        }
+        if (serviceEpoch !== desiredEpoch) {
+          if (!await stillOwned()) return;
+          if (!await this.deps.registerAllocation(discovery.descriptor, serviceEpoch, desiredEpoch)) return;
+          if (!await stillOwned()) return;
+          this.lastHandledRequest = null;
+        }
+      }
+      this.allocationReady = true;
       if (
         discovery.state.refreshRequested &&
         discovery.state.requestId &&
@@ -176,12 +308,56 @@ export class BridgeLoop {
         void this.trigger(discovery.state.requestId, discovery.descriptor, discovery.state).catch(
           () => undefined,
         );
-      } else if (firstBind) {
+      } else if (firstBind || initializing || checkingScope ||
+        (discovery.state.version === 2 && !discovery.state.refreshRequested &&
+          !this.cyclePromise && !this.publicationActive && this.hasNewObservation())) {
         void this.trigger(null).catch(() => undefined);
       }
     } finally {
       this.ticking = false;
     }
+  }
+
+  private prepareAllocation(
+    version: 1 | 2,
+    previous: PersistedSchedules["allocation"],
+    recovery = false,
+  ): void {
+    this.allocation = previous;
+    const sameScope = previous?.fingerprint === this.deps.allocationFingerprint;
+    this.allocationDurable = version !== 2 || sameScope;
+    this.allocationSaveFailureReported = false;
+    if (version !== 2) return;
+    if (sameScope) {
+      // A marker written without its matching scheduler file (crash between
+      // two atomic writes, or a legacy peer update) needs the one-time scope
+      // recovery: clear failure backoff but keep Retry-After and the epoch.
+      if (recovery) this.scheduler.allocationScopeChanged();
+      return;
+    }
+    const fingerprint = this.deps.allocationFingerprint;
+    this.allocation = fingerprint ? { fingerprint, epoch: randomUUID() } : undefined;
+    this.allocationDurable = false;
+    this.scheduler.allocationScopeChanged();
+  }
+
+  private reportAllocationSaveFailure(error: unknown): void {
+    if (this.allocationSaveFailureReported) return;
+    this.allocationSaveFailureReported = true;
+    const code = error && typeof error === "object" && "code" in error &&
+      typeof (error as { code?: unknown }).code === "string"
+      ? ` (${(error as { code: string }).code})`
+      : "";
+    console.warn(`Azure allocation scope could not be saved${code}; will retry on a later refresh discovery.`);
+  }
+
+  private saveSchedules(): Promise<void> {
+    return this.deps.saveSchedules({ ...this.scheduler.exportState(), allocation: this.allocation });
+  }
+
+  private hasNewObservation(): boolean {
+    const sample = this.deps.azureObservation?.();
+    return sample !== undefined && sample !== this.publishedObservation;
   }
 
   /** Startup, timer, credential event and manual requests all end here. */
@@ -192,51 +368,210 @@ export class BridgeLoop {
     reason: ScheduleReason = requestId ? "manual" : "poll",
   ): Promise<CycleResult | null> {
     if (this.stopped || !descriptor) return null;
+    const version = state?.version ?? descriptor.protocol ?? 1;
+    if (version === 2 && this.deps.registerAllocation && !this.allocationReady) return null;
     const generation = this.generation;
     if (this.deps.ownsLock && !await this.stillOwnsLock()) return null;
     if (this.stopped || generation !== this.generation) return null;
-    const result = await this.runCycle(reason, requestId ? state?.deadlineAt ?? null : null);
-    if (this.stopped || generation !== this.generation) return null;
-    if (this.deps.ownsLock && !await this.stillOwnsLock()) return null;
+    const result = await this.runCycle(version, reason, requestId ? state?.deadlineAt ?? null : null);
     if (this.stopped || generation !== this.generation) return null;
     const snapshot: BridgeSnapshot = {
-      version: 1,
+      version,
       serverId: descriptor.serverId,
       requestId,
       generatedAt: result.generatedAt,
       providers: result.providers,
+      ...(version === 2 ? { allocationEpoch: this.allocation?.epoch ?? null } : {}),
     };
-    try {
-      const posted = await this.deps.post(descriptor, snapshot);
-      if (requestId && posted === "failed" && this.lastHandledRequest === requestId) {
-        // Let the next one-second discovery retry the same pending request with
-        // the cached complete result.
-        this.lastHandledRequest = null;
+    return await new Promise<CycleResult | null>((resolve) => {
+      this.queuePublication({
+        result,
+        descriptor,
+        snapshot,
+        requestId,
+        deadlineAt: requestId ? state?.deadlineAt ?? null : null,
+        generation,
+        waiters: [resolve],
+      });
+    });
+  }
+
+  /** Manual acknowledgements preempt unstarted autonomous work and share a result. */
+  private queuePublication(job: PublicationJob): void {
+    if (this.stopped) {
+      for (const resolve of job.waiters) resolve(null);
+      return;
+    }
+    const manual = job.requestId !== null;
+    const active = this.activePublication;
+    if (active && active.result === job.result) {
+      if (!manual || active.requestId === job.requestId) {
+        active.waiters.push(...job.waiters);
+        return;
       }
-      return result;
-    } finally {
-      this.scheduleNextCycle();
+    }
+    if (manual) {
+      const same = this.publicationQueue.find(
+        (queued) => queued.result === job.result && queued.requestId === job.requestId,
+      );
+      if (same) {
+        same.waiters.push(...job.waiters);
+        return;
+      }
+      const autonomous = this.publicationQueue.findIndex(
+        (queued) => queued.result === job.result && queued.requestId === null,
+      );
+      if (autonomous !== -1) {
+        const [superseded] = this.publicationQueue.splice(autonomous, 1);
+        job.waiters.push(...superseded.waiters);
+      }
+      let insertion = this.publicationQueue.findIndex((queued) => queued.requestId === null);
+      if (insertion === -1) insertion = this.publicationQueue.length;
+      this.publicationQueue.splice(insertion, 0, job);
+    } else {
+      const same = this.publicationQueue.find((queued) => queued.result === job.result);
+      if (same) {
+        same.waiters.push(...job.waiters);
+        return;
+      }
+      this.publicationQueue.push(job);
+    }
+    this.schedulePublicationDrain();
+  }
+
+  private schedulePublicationDrain(): void {
+    if (this.publication) return;
+    const drain = Promise.resolve()
+      .then(() => this.drainPublications())
+      .catch((error: unknown) => {
+        if (this.stopped) return;
+        this.reportPublicationFailure(error);
+        const pending = this.publicationQueue.splice(0);
+        for (const job of pending) {
+          if (job.requestId && this.lastHandledRequest === job.requestId) this.lastHandledRequest = null;
+          for (const resolve of job.waiters) resolve(job.result);
+        }
+      })
+      .finally(() => {
+        if (this.publication === drain) this.publication = null;
+        if (!this.stopped && this.publicationQueue.length > 0) {
+          this.publicationActive = true;
+          if (this.publicationRetryTimer === null) this.schedulePublicationDrain();
+          else this.scheduleNextCycle();
+        } else {
+          this.publicationActive = false;
+          this.scheduleNextCycle();
+        }
+      });
+    this.publication = drain;
+    this.publicationActive = true;
+  }
+
+  private async drainPublications(): Promise<void> {
+    while (!this.stopped && this.publicationQueue.length > 0) {
+      const job = this.publicationQueue.shift()!;
+      if (job.generation !== this.generation) {
+        for (const resolve of job.waiters) resolve(null);
+        continue;
+      }
+      this.activePublication = job;
+      let outcome: CycleResult | null = null;
+      let retrying = false;
+      try {
+        if (this.deps.ownsLock) {
+          let owned = false;
+          try {
+            owned = await this.stillOwnsLock();
+          } catch (error) {
+            // An unreadable lock is not proof that ownership was lost.
+            // Preserve this job and every queued job in order, retry later.
+            this.reportPublicationFailure(error);
+            this.publicationQueue.unshift(job);
+            this.schedulePublicationRetry();
+            retrying = true;
+            break;
+          }
+          if (!owned) continue;
+        }
+        if (this.stopped || job.generation !== this.generation) continue;
+        let timeoutMs: number | undefined;
+        if (job.requestId !== null && job.deadlineAt !== null) {
+          const remaining = Math.floor(job.deadlineAt - this.now());
+          if (remaining <= 0) continue;
+          timeoutMs = Math.min(BridgeTiming.publicationAllowanceMs, remaining);
+        }
+        let posted: "accepted" | "obsolete" | "failed";
+        try {
+          posted = await this.deps.post(job.descriptor, job.snapshot, timeoutMs);
+        } catch {
+          posted = "failed";
+        }
+        if (this.stopped || job.generation !== this.generation) continue;
+        if (posted === "accepted") {
+          this.publicationFailureReported = false;
+          const sample = this.deps.azureObservation?.();
+          if (sample && job.result.providers.includes(sample)) this.publishedObservation = sample;
+        }
+        if (job.requestId && posted === "failed" && this.lastHandledRequest === job.requestId) {
+          // Let the next one-second discovery retry the same pending request with
+          // the cached complete result.
+          this.lastHandledRequest = null;
+        }
+        outcome = job.result;
+      } finally {
+        this.activePublication = null;
+        if (!retrying) {
+          if (this.publicationQueue.length === 0) {
+            this.publicationActive = false;
+            this.scheduleNextCycle();
+          }
+          for (const resolve of job.waiters) resolve(outcome);
+        }
+      }
     }
   }
 
-  private runCycle(reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
-    if (this.cyclePromise) return this.cyclePromise;
-    this.cyclePromise = this.cycle(reason, requestDeadline).finally(() => {
-      this.cyclePromise = null;
-    });
-    return this.cyclePromise;
+  private tightenCycle(requestDeadline: number | null): void {
+    if (requestDeadline === null) return;
+    const deadline = Math.min(this.cycleDeadlineAt, requestDeadline - BridgeTiming.publicationAllowanceMs);
+    if (deadline >= this.cycleDeadlineAt) return;
+    this.cycleDeadlineAt = deadline;
+    if (this.activeContext) this.activeContext.deadlineAt = deadline;
+    if (this.cycleDeadlineTimer !== null) clearTimeout(this.cycleDeadlineTimer);
+    const controller = this.activeController;
+    if (!controller) return;
+    if (this.now() >= deadline) {
+      controller.abort();
+      return;
+    }
+    this.cycleDeadlineTimer = setTimeout(() => {
+      this.cycleDeadlineTimer = null;
+      controller.abort();
+    }, deadline - this.now());
+    this.cycleDeadlineTimer.unref?.();
   }
 
-  private async cycle(reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
+  private runCycle(version: 1 | 2, reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
+    if (this.cyclePromise) {
+      this.tightenCycle(requestDeadline);
+      return this.cyclePromise;
+    }
+    const work = this.cycle(version, reason, requestDeadline).finally(() => {
+      if (this.cyclePromise === work) this.cyclePromise = null;
+    });
+    this.cyclePromise = work;
+    return work;
+  }
+
+  private async cycle(version: 1 | 2, reason: ScheduleReason, requestDeadline: number | null): Promise<CycleResult> {
     const startedAt = this.now();
-    const deadlineAt = Math.min(
+    this.cycleDeadlineAt = Math.min(
       startedAt + BridgeTiming.fetchTimeoutMs,
       requestDeadline === null ? Infinity : requestDeadline - BridgeTiming.publicationAllowanceMs,
     );
+    if (this.cycleDeadlineTimer !== null) clearTimeout(this.cycleDeadlineTimer);
     const controller = new AbortController();
     this.activeController = controller;
-    const timer = setTimeout(() => controller.abort(), Math.max(0, deadlineAt - startedAt));
-    timer.unref?.();
     const expired = new Promise<void>((resolve) => {
       controller.signal.addEventListener("abort", () => resolve(), { once: true });
     });
@@ -248,11 +583,26 @@ export class BridgeLoop {
         now: this.now,
         requestJson: this.deps.transport ?? requestJson,
         dataDir: "",
-        deadlineAt,
+        deadlineAt: this.cycleDeadlineAt,
         signal: controller.signal,
       };
+      this.activeContext = context;
+      this.cycleDeadlineTimer = setTimeout(() => {
+        this.cycleDeadlineTimer = null;
+        controller.abort();
+      }, Math.max(0, this.cycleDeadlineAt - startedAt));
+      this.cycleDeadlineTimer.unref?.();
       const providers = await Promise.all(
-        BRIDGE_PROVIDERS.map(async (row) => {
+        BRIDGE_PROVIDERS.filter((row) => bridgeProviderIds(version).includes(row.id)).map(async (row) => {
+          if (row.id === AZURE_OBSERVATION.id) {
+            return errorEntry(row, { code: "provider_error", message: bridgeWaitingMessage });
+          }
+          const allocation = this.deps.azureAllocation;
+          if (row.id === AZURE_ALLOCATION.id && typeof allocation !== "function") {
+            // Local setup status is not an ARM attempt and cannot be delayed
+            // by, or clear, a Retry-After from the previous configuration.
+            return allocation ?? notConfiguredEntry(row);
+          }
           const minimum = this.lastState?.providerMinimums?.[row.id] ?? BridgeTiming.fetchIntervalMs;
             const joined = this.scheduler.isInFlight(row.id);
             const timeout = () => errorEntry(row, {
@@ -264,10 +614,11 @@ export class BridgeLoop {
             minimum,
             this.now,
             () => {
-              if (this.now() >= deadlineAt || controller.signal.aborted) return Promise.resolve(timeout());
+              if (this.now() >= this.cycleDeadlineAt || controller.signal.aborted) return Promise.resolve(timeout());
               const fetch = async () => {
+                if (row.id === AZURE_ALLOCATION.id && typeof allocation === "function") return allocation(context);
                 const outcome = await this.deps.credentials(row.id);
-                if (controller.signal.aborted || this.now() >= deadlineAt) return timeout();
+                if (controller.signal.aborted || this.now() >= this.cycleDeadlineAt) return timeout();
                 return fetchProvider(row, outcome, context);
               };
               return Promise.race([
@@ -295,6 +646,9 @@ export class BridgeLoop {
           return decision.entry;
         }),
       );
+      const observation = this.deps.azureObservation?.();
+      const observationIndex = providers.findIndex((provider) => provider.connectionId === AZURE_OBSERVATION.connectionId);
+      if (observation && observationIndex !== -1) providers[observationIndex] = observation;
       const result = {
         providers,
         generatedAt: new Date(this.now()).toISOString(),
@@ -302,12 +656,17 @@ export class BridgeLoop {
         cached,
         waiting,
       };
-      if (!this.stopped) void this.deps.saveSchedules(this.scheduler.exportState()).catch(() => undefined);
+      if (!this.stopped && this.activeController === controller) void this.saveSchedules().catch(() => undefined);
       return result;
     } finally {
-      clearTimeout(timer);
+      if (this.activeController === controller) {
+        if (this.cycleDeadlineTimer !== null) clearTimeout(this.cycleDeadlineTimer);
+        this.cycleDeadlineTimer = null;
+        this.activeController = null;
+        this.activeContext = null;
+        this.cycleDeadlineAt = Number.POSITIVE_INFINITY;
+      }
       controller.abort();
-      if (this.activeController === controller) this.activeController = null;
     }
   }
 
@@ -322,7 +681,7 @@ export class BridgeLoop {
   /** Let queued timing writes finish before the coordinator releases its lock. */
   async flush(): Promise<void> {
     try {
-      await this.deps.saveSchedules(this.scheduler.exportState());
+      await this.saveSchedules();
     } catch {
       // Best effort; a reload restores the last completed write.
     }
@@ -338,11 +697,6 @@ type LockFile = {
   providers: string[];
 };
 
-const sameProviderSet = (providers: unknown): boolean =>
-  Array.isArray(providers) &&
-  providers.length === BRIDGE_PROVIDER_IDS.length &&
-  BRIDGE_PROVIDER_IDS.every((id) => providers.includes(id));
-
 const isLockFile = (value: unknown): value is LockFile => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const lock = value as Record<string, unknown>;
@@ -352,7 +706,7 @@ const isLockFile = (value: unknown): value is LockFile => {
     Number.isSafeInteger(lock.pid) && (lock.pid as number) > 0 &&
     typeof lock.token === "string" &&
     typeof lock.heartbeatAt === "number" &&
-    sameProviderSet(lock.providers)
+    hasBridgeProviderSet(lock.providers, 1)
   );
 };
 
@@ -425,7 +779,7 @@ export const acquireLock = async (
         pid: process.pid,
         token,
         heartbeatAt: now(),
-        providers: [...BRIDGE_PROVIDER_IDS],
+        providers: [...LEGACY_BRIDGE_PROVIDER_IDS],
       } satisfies LockFile), { mode: 0o600 });
       await rename(temp, file);
     } finally {
@@ -466,26 +820,57 @@ export const acquireLock = async (
   };
 };
 
-const writeSchedule = async (serverId: string, state: PersistedSchedules): Promise<void> => {
-  const file = pluginStatePath(serverId);
+const writePluginState = async (file: string, state: unknown): Promise<void> => {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temp, JSON.stringify(state, null, 2), { mode: 0o600 });
   await rename(temp, file);
 };
 
+const allocationStatePath = (serverId: string): string =>
+  pluginStatePath(serverId).replace(/\.json$/, ".azure-scope");
+
 const readSchedule = async (serverId: string): Promise<PersistedSchedules | undefined> => {
+  let timing: PersistedSchedules | undefined;
+  let timingHasLink = false;
+  let timingLink: unknown;
+  let allocation: PersistedSchedules["allocation"];
   try {
-    const parsed = JSON.parse(await readFile(pluginStatePath(serverId), "utf8")) as PersistedSchedules;
-    return parsed && parsed.version === 1 ? parsed : undefined;
+    const parsed = JSON.parse(await readFile(pluginStatePath(serverId), "utf8")) as PersistedSchedules & {
+      allocationEpoch?: unknown;
+    };
+    if (parsed?.version === 1) {
+      timing = parsed;
+      timingHasLink = Object.prototype.hasOwnProperty.call(parsed, "allocationEpoch");
+      timingLink = parsed.allocationEpoch;
+    }
   } catch {
-    return undefined;
+    // Timing files are best effort.
   }
+  try {
+    // Released v1 peers rewrite the timing file. Keep the Azure scope marker
+    // separate so an unchanged allocation can recover after staggered upgrades.
+    const saved = JSON.parse(await readFile(allocationStatePath(serverId), "utf8")) as PersistedSchedules["allocation"];
+    if (saved && /^[0-9a-f]{64}$/.test(saved.fingerprint) && typeof saved.epoch === "string" &&
+        isAllocationEpoch(saved.epoch)) allocation = saved;
+  } catch {
+    // There is no established scope until it is verified.
+  }
+  const markerEpoch = allocation?.epoch ?? null;
+  const recovery = timing !== undefined && (!timingHasLink || timingLink !== markerEpoch);
+  if (!timing && !allocation) return undefined;
+  return {
+    version: 1,
+    providers: timing?.providers ?? {},
+    ...(allocation ? { allocation } : {}),
+    ...(recovery ? { allocationRecovery: true } : {}),
+  };
 };
 
 type PluginContext = {
   options?: Record<string, unknown>;
   integration?: OpenCodeIntegration;
+  session?: AzureSessionHooks;
   event?: {
     subscribe(options: {
       types: ("credential.updated" | "credential.switched")[];
@@ -497,10 +882,34 @@ type PluginContext = {
 const optionString = (value: unknown): string | undefined =>
   typeof value === "string" && value.length > 0 ? value : undefined;
 
-export const createLoop = (context: PluginContext, lock?: CoordinatorLock): BridgeLoop => {
+export const createLoop = (
+  context: PluginContext,
+  lock?: CoordinatorLock,
+  observation?: () => ProviderSnapshot | undefined,
+): BridgeLoop => {
   const preferred = optionString(context.options?.bridgeServerId);
   let serverId: string | null = null;
   let scheduleWrites = Promise.resolve();
+  let persistedEpoch: string | undefined;
+  let allocation: LoopDeps["azureAllocation"];
+  let allocationFingerprint: string | undefined;
+  try {
+    const scope = allocationScope(context.options);
+    if (scope) {
+      allocationFingerprint = allocationScopeFingerprint(scope);
+      allocation = async (adapterContext) => {
+        try {
+          const result = await fetchAzureAllocation(scope, adapterContext);
+          assertAdapterResult(result);
+          return okEntry(AZURE_ALLOCATION, result, adapterContext.now());
+        } catch (error) {
+          return errorEntry(AZURE_ALLOCATION, toProviderError(error));
+        }
+      };
+    }
+  } catch (error) {
+    allocation = errorEntry(AZURE_ALLOCATION, toProviderError(error));
+  }
   return new BridgeLoop({
     ownsLock: lock?.owns,
     discover: async () => {
@@ -509,7 +918,11 @@ export const createLoop = (context: PluginContext, lock?: CoordinatorLock): Brid
       return result;
     },
     fetchState: (descriptor) => fetchState(descriptor),
-    post: (descriptor, snapshot) => postSnapshot(descriptor, snapshot),
+    post: (descriptor, snapshot, timeoutMs) => postSnapshot(descriptor, snapshot, timeoutMs),
+    azureObservation: observation,
+    azureAllocation: allocation,
+    allocationFingerprint,
+    registerAllocation: postAllocationEpoch,
     credentials: async (id) => {
       if (!context.integration) {
         return {
@@ -538,11 +951,29 @@ export const createLoop = (context: PluginContext, lock?: CoordinatorLock): Brid
         }
       );
     },
-    loadSchedules: async () => (serverId ? readSchedule(serverId) : undefined),
+    loadSchedules: async () => {
+      const saved = serverId ? await readSchedule(serverId) : undefined;
+      persistedEpoch = saved?.allocation?.epoch;
+      return saved;
+    },
     saveSchedules: (state) => {
       const bound = serverId;
       const write = async () => {
-        if (bound && (!lock || await lock.owns())) await writeSchedule(bound, state);
+        if (bound && (!lock || await lock.owns())) {
+          const { allocation, allocationRecovery: _recovery, ...timing } = state;
+          // Write scheduler timing with its linked epoch first, then publish
+          // the scope marker last. The save resolves only after both files
+          // are durable; a crash between writes leaves a detectable mismatch
+          // and the marker is never ahead of its scope recovery state.
+          await writePluginState(pluginStatePath(bound), {
+            ...timing,
+            allocationEpoch: allocation?.epoch ?? null,
+          });
+          if (allocation?.epoch !== persistedEpoch) {
+            await writePluginState(allocationStatePath(bound), allocation ?? null);
+            persistedEpoch = allocation?.epoch;
+          }
+        }
       };
       scheduleWrites = scheduleWrites.then(write, write);
       return scheduleWrites;
@@ -552,6 +983,20 @@ export const createLoop = (context: PluginContext, lock?: CoordinatorLock): Brid
 
 const PLUGIN_ID = "openchamber.quota-display";
 
+// Locations in this OpenCode process may use the same bridge although only
+// one owns its polling lock. Share their latest sample by verified server ID.
+const observedByServer = new Map<string, ObservedAzureQuota>();
+const shareObservation = (serverId: string, observed: ObservedAzureQuota): void => {
+  const previous = observedByServer.get(serverId);
+  if (previous && previous.sequence >= observed.sequence) return;
+  observedByServer.delete(serverId);
+  observedByServer.set(serverId, observed);
+  if (observedByServer.size > 16) {
+    const oldest = observedByServer.keys().next().value;
+    if (oldest) observedByServer.delete(oldest);
+  }
+};
+
 const plugin = {
   id: PLUGIN_ID,
   async setup(ctx: PluginContext): Promise<(() => void) | void> {
@@ -560,6 +1005,19 @@ const plugin = {
     let finding = false;
     let lock: Awaited<ReturnType<typeof acquireLock>> = null;
     let loop: BridgeLoop | null = null;
+    let observedServer: string | undefined;
+    let initialObservation: ObservedAzureQuota | undefined;
+    if (typeof ctx.session?.hook === "function") {
+      try {
+        await observeAzure(ctx.session, (observed) => {
+          if (stopped) return;
+          if (observedServer) shareObservation(observedServer, observed);
+          else initialObservation = observed;
+        });
+      } catch {
+        // Earlier OpenCode V2 versions may not expose native response hooks.
+      }
+    }
     const find = async (): Promise<void> => {
       if (stopped || finding) return;
       finding = true;
@@ -570,6 +1028,11 @@ const plugin = {
         const discovery = await discover(serverId);
         if (stopped || discovery.kind !== "bound") return;
         serverId = discovery.descriptor.serverId;
+        observedServer = serverId;
+        if (initialObservation) {
+          shareObservation(serverId, initialObservation);
+          initialObservation = undefined;
+        }
         const acquired = await acquireLock(serverId);
         if (!acquired) return;
         if (stopped) {
@@ -577,7 +1040,9 @@ const plugin = {
           return;
         }
         lock = acquired;
-        loop = createLoop({ ...ctx, options: { ...ctx.options, bridgeServerId: serverId } }, lock);
+        const bound = serverId;
+        loop = createLoop({ ...ctx, options: { ...ctx.options, bridgeServerId: serverId } },
+          lock, () => observedByServer.get(bound)?.sample);
         loop.start();
       } finally {
         finding = false;

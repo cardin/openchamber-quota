@@ -5,7 +5,7 @@ import {
   descriptorPath,
   isBridgeDescriptor,
 } from "../core/bridge-path.ts";
-import { BRIDGE_PROVIDER_IDS } from "../core/bridge.ts";
+import { LEGACY_BRIDGE_PROVIDER_IDS } from "../core/bridge.ts";
 import type { BridgeDescriptor as Descriptor } from "../core/types.ts";
 
 const LOCK_STALE_MS = 2_000;
@@ -69,7 +69,8 @@ export class BridgeDescriptorWriter {
       serverId,
       port,
       token: randomBytes(32).toString("hex"),
-      providers: [...BRIDGE_PROVIDER_IDS],
+      providers: [...LEGACY_BRIDGE_PROVIDER_IDS],
+      protocol: 2,
       createdAt: new Date(now()).toISOString(),
     };
   }

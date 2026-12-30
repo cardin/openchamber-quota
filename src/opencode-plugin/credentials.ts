@@ -196,10 +196,12 @@ export const resolveSelectedCredentials = async (
 ): Promise<Map<string, CredentialOutcome>> => {
   const outcomes = new Map<string, CredentialOutcome>();
   for (const row of ids ?? BRIDGE_PROVIDERS) {
+    const integrationId = row.integrationId;
+    if (integrationId === null) continue;
     try {
-      const active = await integration.connection.active(row.integrationId);
+      const active = await integration.connection.active(integrationId);
       if (!active) {
-        const fallback = ENV_FALLBACK[row.integrationId] ? envCredential(ENV_FALLBACK[row.integrationId]!) : undefined;
+        const fallback = ENV_FALLBACK[integrationId] ? envCredential(ENV_FALLBACK[integrationId]!) : undefined;
         if (fallback) {
           outcomes.set(row.id, credentialToConnection(row, fallback, now));
           continue;
@@ -213,7 +215,7 @@ export const resolveSelectedCredentials = async (
           outcomes.set(row.id, credentialToConnection(row, env, now));
           continue;
         }
-        const fallback = ENV_FALLBACK[row.integrationId] ? envCredential(ENV_FALLBACK[row.integrationId]!) : undefined;
+        const fallback = ENV_FALLBACK[integrationId] ? envCredential(ENV_FALLBACK[integrationId]!) : undefined;
         if (fallback) {
           outcomes.set(row.id, credentialToConnection(row, fallback, now));
           continue;
@@ -231,7 +233,7 @@ export const resolveSelectedCredentials = async (
       }
       outcomes.set(row.id, credentialToConnection(row, credential, now));
     } catch {
-      const fallback = ENV_FALLBACK[row.integrationId] ? envCredential(ENV_FALLBACK[row.integrationId]!) : undefined;
+      const fallback = ENV_FALLBACK[integrationId] ? envCredential(ENV_FALLBACK[integrationId]!) : undefined;
       if (fallback) {
         outcomes.set(row.id, credentialToConnection(row, fallback, now));
         continue;

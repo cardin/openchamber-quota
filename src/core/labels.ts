@@ -1,6 +1,8 @@
 import type { ProviderKind } from "./types.ts";
 
 export const PROVIDER_LABELS: Record<ProviderKind, string> = {
+  "azure-foundry": "Azure Foundry · rate limits",
+  "azure-allocation": "Azure Foundry · allocation",
   codex: "OpenAI",
   exa: "Exa",
   "opencode-go": "OpenCode Go",

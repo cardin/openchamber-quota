@@ -3,12 +3,16 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { ADAPTERS } from "../../src/providers/index.ts";
 import { PROVIDER_KINDS } from "../../src/core/types.ts";
+import { BRIDGE_PROVIDERS } from "../../src/core/bridge.ts";
 
 const root = new URL("../../", import.meta.url);
 
 describe("provider coverage", () => {
   test("exactly the REQ 2 providers are registered", () => {
-    expect(Object.keys(ADAPTERS).sort()).toEqual([...PROVIDER_KINDS].sort());
+    expect(BRIDGE_PROVIDERS.map((provider) => provider.kind).sort()).toEqual([...PROVIDER_KINDS].sort());
+    expect(Object.keys(ADAPTERS).sort()).toEqual(
+      BRIDGE_PROVIDERS.filter((provider) => provider.integrationId !== null).map((provider) => provider.kind).sort(),
+    );
   });
 
   test("every adapter has a minimum interval and a fetch", () => {
@@ -43,6 +47,9 @@ describe("provider coverage", () => {
     expect(contributes.opencodePlugin?.entry).toBe("src/opencode-plugin");
     expect(contributes.opencodePlugin?.options).toEqual([
       expect.objectContaining({ id: "bridgeServerId", type: "string", label: "Bridge server ID" }),
+      expect.objectContaining({ id: "azureQuotaSubscription", type: "string" }),
+      expect.objectContaining({ id: "azureQuotaRegion", type: "string" }),
+      expect.objectContaining({ id: "azureQuotaMeters", type: "string" }),
     ]);
     expect(contributes.quota).toBeUndefined();
     expect(contributes.service?.provides).toBeUndefined();

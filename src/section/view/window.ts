@@ -1,4 +1,5 @@
 import type { Balance, Cap, DisplaySelection, ProviderSnapshot, QuotaWindow } from "../../core/types.ts";
+import { AZURE_OBSERVATION } from "../../core/bridge.ts";
 import {
   benchmarkPercent,
   capRemaining,
@@ -46,6 +47,9 @@ const windowIssue = (window: QuotaWindow, historical: boolean): string | undefin
   }
 };
 
+const unknownAzureReset = (providerId: string, window: QuotaWindow): boolean =>
+  providerId === AZURE_OBSERVATION.connectionId && !Number.isFinite(Date.parse(window.resetAt ?? ""));
+
 export const renderWindow = (
   window: QuotaWindow,
   selection: DisplaySelection,
@@ -54,7 +58,8 @@ export const renderWindow = (
   providerId = "",
   providerWindows: readonly QuotaWindow[] = [],
 ): string => {
-  const issue = windowIssue(window, historical);
+  const unknownReset = unknownAzureReset(providerId, window);
+  const issue = windowIssue(window, historical || unknownReset);
   if (issue) {
     return `<div class="quota-row quota-row-window quota-window-error" data-window="${escapeAttr(window.id)}">
       <span class="quota-label">${label(window.label)}</span>
@@ -78,7 +83,7 @@ export const renderWindow = (
         }`
       : `${percent.toFixed(0)}%`;
 
-  if (expired || historical) {
+  if (expired || historical || unknownReset) {
     const resetNote = expired ? "The reset time has passed." : "";
     return `
     <div class="quota-row quota-row-line quota-row-window quota-historical" data-window="${escapeAttr(window.id)}" data-historical="true">
@@ -87,7 +92,9 @@ export const renderWindow = (
         <span class="quota-fill" style="width:${percent.toFixed(2)}%"></span>
       </div>
       <span class="quota-value">${escapeHtml(rawValue)}</span>
-      <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${expired ? "past" : ""}</span>
+      <span class="quota-reset"${expired ? ` title="${resetNote}"` : ""}>${unknownReset
+        ? renderWarning(`window-${providerId}:${window.id}`, `${window.label} quota warning`, "Reset time unavailable.")
+        : expired ? "past" : ""}</span>
     </div>`;
   }
 
@@ -144,6 +151,7 @@ const collapsedWindowRow = (
   now: number,
   historical: boolean,
   providerWindows: readonly QuotaWindow[] = [],
+  sampleAge = "",
 ): string => {
   const resetAt = effectiveResetAt(window, providerWindows) ?? window.resetAt;
   const expired = isWindowExpired({ resetAt }, now);
@@ -156,7 +164,7 @@ const collapsedWindowRow = (
   const summary = expired || historical
     ? "last sampled"
     : resetAt ? `resets ${formatReset(resetAt, selection.resetTime, now)}` : "no reset";
-  return `<span class="quota-provider-summary${expired || historical ? " quota-historical" : ""}" data-collapsed-window="${escapeAttr(window.id)}" title="${escapeAttr(window.label)} ${percent.toFixed(0)}% ${selection.quotaDisplay}, ${escapeAttr(summary)}">
+  return `<span class="quota-provider-summary${expired || historical ? " quota-historical" : ""}" data-collapsed-window="${escapeAttr(window.id)}" title="${escapeAttr(window.label)} ${percent.toFixed(0)}% ${selection.quotaDisplay}, ${escapeAttr(summary)}${sampleAge ? `. ${escapeAttr(sampleAge)}` : ""}">
     <span class="quota-label">${label(window.label)}</span>
     <span class="quota-value">${percent.toFixed(0)}%</span>
     <span class="quota-reset">${escapeHtml(reset)}</span>
@@ -179,7 +187,8 @@ export const collapsedSummary = (
 
   if (!selectedBalance && !selectedCap) {
     const historical = hasStaleNotice(provider);
-    const usable = provider.windows.filter((window) => !windowIssue(window, historical));
+    const usable = provider.windows.filter((window) =>
+      !windowIssue(window, historical || unknownAzureReset(provider.connectionId, window)));
     mode = normalizeCollapsedMode(mode, usable);
     let chosen: QuotaWindow | undefined;
     if (mode === "earliest-reset") {
@@ -198,7 +207,13 @@ export const collapsedSummary = (
       chosen = usable.find((window) => collapsedItemMode("window", window.id) === mode);
     }
     chosen ??= usable[0];
-    if (chosen) return collapsedWindowRow(chosen, selection, now, historical, provider.windows);
+    if (chosen) {
+      const sampleAge = provider.kind === "azure-foundry" && provider.fetchedAt
+        ? `Last sampled ${formatAge(provider.fetchedAt, now)}.`
+        : "";
+      return collapsedWindowRow(chosen, selection, now,
+        historical || unknownAzureReset(provider.connectionId, chosen), provider.windows, sampleAge);
+    }
   }
 
   const cap = selectedCap ?? (selectedBalance ? undefined : provider.caps[0]);
@@ -247,9 +262,12 @@ export const renderProvider = (
   }
   if (collapsed && provider.state === "ok") {
     for (const window of provider.windows) {
-      const issue = windowIssue(window, historical);
+      const unknownReset = unknownAzureReset(provider.connectionId, window);
+      const issue = windowIssue(window, historical || unknownReset) ??
+        (unknownReset ? "Reset time unavailable." : undefined);
       if (issue) details.push(`${window.label}: ${issue}`);
     }
+    if (details.length && provider.kind === "azure-foundry" && sampleAge && !historical) details.push(sampleAge);
   }
   const warning = details.length
     ? renderWarning(`provider-${provider.connectionId}`, `${provider.label} quota warning`, details.join("\n"))
@@ -282,7 +300,8 @@ export const renderProvider = (
         .join("")}</div>`
     : "";
   const ageNotice = !historical && sampleAge &&
-    provider.windows.some((window) => !windowIssue(window, false) && isWindowExpired(window, now))
+    (provider.kind === "azure-foundry" ||
+      provider.windows.some((window) => !windowIssue(window, false) && isWindowExpired(window, now)))
     ? `<div class="quota-row quota-row-line quota-window-status" role="status">
         <span class="quota-status-text">${label(sampleAge)}</span>
       </div>`

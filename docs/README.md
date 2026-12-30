@@ -8,7 +8,7 @@
 - [Releases](RELEASE.md) — merge-to-release versioning and assets.
 - [Contracts](contracts/README.md) — canonical JSON Schemas.
 
-The Session Panel quota feature closed on 2026-11-25 and the OpenCode credential handoff on 2026-11-30. Waived live checks and retired paths are recorded in the [test plan](TESTPLAN.md) and [decisions](ADR.md).
+The Session Panel quota feature closed on 2026-11-25, the OpenCode credential handoff on 2026-11-30, and the Azure Foundry quota feature on 2026-12-30 ([ADR-035](ADR.md#adr-035-separate-azure-inference-rate-limits-from-allocation)). Waived live checks and retired paths are recorded in the [test plan](TESTPLAN.md) and [decisions](ADR.md).
 
 ## Build and test
 

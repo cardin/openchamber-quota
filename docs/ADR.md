@@ -68,7 +68,7 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 
 ## ADR-010: Use an OpenCode plugin as the sole credential path
 
-**Status:** Accepted (2026-11-25); provider scope extended by [ADR-015](#adr-015-source-tavily-and-exa-through-opencode), and custom-key storage retired by [ADR-025](#adr-025-retire-custom-provider-support).
+**Status:** Accepted (2026-11-25); provider scope extended by [ADR-015](#adr-015-source-tavily-and-exa-through-opencode), and custom-key storage retired by [ADR-025](#adr-025-retire-custom-provider-support). [ADR-035](#adr-035-separate-azure-inference-rate-limits-from-allocation) adds a narrow Azure management credential exception.
 
 **Context:** ADR-009's quota-provider role only hands credentials while one of OpenChamber's own usage readouts is visible. The extension's Quotas section must stay current when the built-in Usage area is hidden, and it must not keep a second copy of the four providers' credentials. The Quotas section is also the extension's own UI, so it can show each signed-in provider without adding a duplicate row to OpenChamber's Usage area.
 
@@ -332,3 +332,15 @@ Superseded decisions are archived in [ADR-ARCHIVE.md](ADR-ARCHIVE.md); their stu
 **Alternatives rejected:** Matching the tile tint with a CSS `color-mix` of theme tokens (couples the extension to host chrome that can change); asking the host for a new tile token (unnecessary when transparency already composites correctly).
 
 **Consequences:** The section blends into the host Work Status card and page surfaces in current and older hosts; the host owns surface colour changes. The section benchmark marker continues to use `--oc-bg` for its cut-out line.
+
+## ADR-035: Separate Azure inference rate limits from allocation
+
+**Status:** Accepted (2026-12-30); verified by 309 Bun tests, 12 Chrome checks, independent correctness review with no findings, and a local OpenCode V2 smoke combining synthetic inference headers with a live signed-in, read-only ARM allocation read. Live user Azure inference headers, Windows Azure CLI execution and host-managed Azure option editing remain unverified.
+
+**Context:** A Foundry deployment can publish rate limits in ordinary inference responses. That key does not authorize the Azure Resource Manager (ARM) regional usage API. The regional endpoint requires an Azure management token and returns subscription allocation, including meters unrelated to any configured deployment.
+
+**Decision:** The OpenCode plugin observes a single latest, qualifying primary Azure inference HTTP response and publishes only normalized rate-limit values and the sample time. No quota probe performs inference. An independent, opt-in allocation row uses the same machine's signed-in Azure CLI to request an ARM token and read configured public-cloud subscription/region meters. A real ARM request is the permission check. Keep IDs, credentials and raw responses out of quota bridge state. Prefer Cognitive Services Usages Reader at subscription scope; existing subscription Reader also works. No role changes are made.
+
+**Alternatives rejected:** A scheduled inference probe (uses the deployment); reading Azure API keys or sending them to ARM (not authorized); unscoped subscriptions/resource discovery (unnecessary privilege and ambiguous scope); combining rates with allocation (different meanings); guessing bare reset units or inventing a window (unreliable).
+
+**Consequences:** The six existing credential sources still use OpenCode's integration surface. ADR-010 and ADR-025 retain their no-key-storage and no-custom-endpoint decisions. Azure allocation is the only CLI credential exception. Inference visibility depends on an HTTP response and supported headers; it is not subscription headroom or a quota forecast. The bridge negotiates Azure support without replacing the released six-provider contract. Both peers use the same coordinator lock fingerprint to avoid displacing each other during staggered upgrades. An opaque allocation epoch invalidates old-scope caps before the refresh scheduler starts new work.

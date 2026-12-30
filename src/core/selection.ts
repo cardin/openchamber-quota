@@ -1,4 +1,4 @@
-import { BRIDGE_PROVIDERS } from "./bridge.ts";
+import { AZURE_OBSERVATION, AZURE_OBSERVED_METERS, BRIDGE_PROVIDERS } from "./bridge.ts";
 import type { DisplaySelection, ProviderSnapshot } from "./types.ts";
 import { DEFAULT_SELECTION } from "./types.ts";
 
@@ -129,7 +129,9 @@ export const reconcileFirstSuccess = (
     if (!usable) continue;
     if (next.initializedBridgeWindows.includes(row.connectionId)) continue;
     if (!next.explicitWindowSelections.includes(row.connectionId)) {
-      next.windows[row.connectionId] = provider.windows.map((window) => window.id);
+      next.windows[row.connectionId] = row.id === AZURE_OBSERVATION.id
+        ? [...AZURE_OBSERVED_METERS]
+        : provider.windows.map((window) => window.id);
     }
     next.initializedBridgeWindows = addUnique(
       next.initializedBridgeWindows,

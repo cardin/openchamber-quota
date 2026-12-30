@@ -48,6 +48,8 @@
           "enum": [
             "codex",
             "exa",
+            "azure-foundry",
+            "azure-allocation",
             "opencode-go",
             "openrouter",
             "tavily",
@@ -97,6 +99,23 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "kind": { "not": { "const": "azure-foundry" } } } },
+          "then": {
+            "properties": {
+              "windows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "anyOf": [
+                    { "required": ["resetAt"] },
+                    { "required": ["error"] }
+                  ]
+                }
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -160,8 +179,7 @@
       "anyOf": [
         {
           "required": [
-            "remainingPercent",
-            "resetAt"
+            "remainingPercent"
           ]
         },
         {

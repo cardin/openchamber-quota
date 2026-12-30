@@ -168,10 +168,10 @@ describe("plugin bridge contract", () => {
       expect(snapshot.status).toBe(200);
       const providers = (snapshot.body as { providers: Array<{ connectionId: string; state: string }> })
         .providers;
-      for (const row of bridgeProviders()) {
-        expect(providers.find((entry) => entry.connectionId === row.connectionId)?.state).toBe("ok");
+      for (const row of payload.providers) {
+        expect(providers.find((entry) => entry.connectionId === row.connectionId)?.state).toBe(row.state);
       }
-      expect(providers).toHaveLength(6);
+      expect(providers).toHaveLength(8);
 
       const settings = await handleRequest(deps, request("GET", "/settings"));
       expect(settings.status).toBe(200);

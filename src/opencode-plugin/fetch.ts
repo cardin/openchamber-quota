@@ -90,8 +90,10 @@ export const fetchProvider = async (
   context: AdapterContext,
 ): Promise<ProviderSnapshot> => {
   if (!outcome.ok) return missingEntry(row, outcome);
+  if (row.kind === "azure-foundry" || row.kind === "azure-allocation") {
+    return errorEntry(row, { code: "provider_error", message: "Unsupported credential adapter." });
+  }
   const adapter = ADAPTERS[row.kind];
-  if (!adapter) return errorEntry(row, { code: "provider_error", message: "Unsupported provider." });
   if (context.signal?.aborted) {
     return errorEntry(row, { code: "timeout", message: "The operation timed out." });
   }
