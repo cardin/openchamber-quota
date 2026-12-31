@@ -19,6 +19,7 @@ export const COST_NOTE =
 export type AzureCostScope = { subscriptionId: string };
 
 export type AzureCostScopeResult =
+  | { kind: "unconfigured" }
   | { kind: "invalid"; error: HttpError }
   | { kind: "ready"; scope: AzureCostScope };
 
@@ -52,9 +53,15 @@ const cliFailure = (details: Record<string, unknown> | null, windows: boolean, k
     throw new HttpError("timeout", "Azure CLI sign-in check timed out.");
   }
   if (details?.code === "ENOENT" || (windows && /'az' is not recognized/i.test(stderr))) {
-    throw new HttpError("auth", "Install Azure CLI on the OpenCode server, then run az login.");
+    throw new HttpError(kind === "account" ? "not_configured" : "auth",
+      "Install Azure CLI on the OpenCode server, then run az login.");
   }
-  if (/please run ['"]?az login|AADSTS|interaction_required|no accounts? (?:were )?found|no subscriptions? (?:was |were )?found/i.test(stderr)) {
+  const signedOut = /please run ['"]?az login|no accounts? (?:(?:was|were) )?found/i.test(stderr);
+  const authFailure = /AADSTS|interaction_required|no subscriptions? (?:was |were )?found/i.test(stderr);
+  if (signedOut || authFailure) {
+    if (kind === "account" && signedOut && !authFailure) {
+      throw new HttpError("not_configured", "Azure CLI has no signed-in account.");
+    }
     throw new HttpError("auth",
       kind === "account"
         ? "Run az login and select a default Azure subscription on the OpenCode server, then reload the plugin."
@@ -104,6 +111,9 @@ export const resolveAzureCostScope = async (
     );
     return { kind: "ready", scope: { subscriptionId } };
   } catch (error) {
+    if (error instanceof HttpError && error.code === "not_configured") {
+      return { kind: "unconfigured" };
+    }
     return {
       kind: "invalid",
       error: error instanceof HttpError

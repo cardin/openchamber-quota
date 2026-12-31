@@ -27,6 +27,8 @@ Shared sign-in tests (ADR-029) verify that Go and Zen resolve the `opencode` int
 
 Credential-recovery scheduling (ADR-030/ADR-038) is covered by `tests/unit/plugin-scheduler.test.ts`: `auth` never escalates the failure count, manual and credential-event triggers bypass the failure backoff while keeping the 30-second floor for OpenCode providers (15 minutes for Azure cost), `Retry-After` is honored, Azure keeps its four-hour scheduled minimum/clamped schedules, no-header failures stay bounded, and a credential change clears failures while preserving Azure `Retry-After` and scope-change floor/cache invalidation.
 
+Azure account discovery tests cover missing CLI on Linux and Windows, explicit sign-out, and actionable discovery failures. The bridge reload test verifies that sign-out clears the previous scope and publishes `unconfigured` without fetching another token.
+
 Shared window resets (ADR-031) are covered by `tests/unit/normalize.test.ts` and `display.test.ts`: a shorter window shows and expires with an earlier longer-window reset, keeps its own schedule for the even-use estimate, and a window without a usable duration or reset time keeps its own.
 
 Reconnect coverage checks that a scheduled wait keeps a recent cached reading quiet, preserves known provider failures, and still marks readings stale at ten minutes. The Playwright collapse test also checks that the Quotas header controls work after a project switch with the iframe still mounted.

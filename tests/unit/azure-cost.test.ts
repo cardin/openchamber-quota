@@ -451,10 +451,24 @@ describe("Azure cost and budget", () => {
     ]);
   });
 
-  test("maps missing CLI, signed-out, malformed output, timeout and abort to sanitized errors", async () => {
+  test("treats missing CLI and no signed-in account as unconfigured", async () => {
+    for (const [platform, failure] of [
+      ["linux", { code: "ENOENT" }],
+      ["win32", { stderr: "'az' is not recognized as an internal or external command" }],
+      ["linux", { stderr: "ERROR: Please run 'az login' to setup account." }],
+      ["linux", { stderr: "No accounts were found." }],
+    ] as const) {
+      const result = await resolveAzureCostScope({
+        platform,
+        run: async () => { throw failure; },
+      });
+      expect(result).toEqual({ kind: "unconfigured" });
+    }
+  });
+
+  test("maps other account discovery failures to sanitized errors", async () => {
     for (const [failure, code, text] of [
-      [{ code: "ENOENT" }, "auth", "Install Azure CLI"],
-      [{ stderr: "Please run 'az login' with private-account" }, "auth", "az login"],
+      [{ stderr: "AADSTS: private-account. Please run 'az login'." }, "auth", "az login"],
       [{ stderr: "No subscription was found for private-account" }, "auth", "select a default Azure subscription"],
       [{ stderr: "unexpected private-account" }, "provider_error", "default subscription"],
       [{ killed: true }, "timeout", "timed out"],
