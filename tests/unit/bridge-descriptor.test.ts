@@ -380,14 +380,14 @@ describe("bridge descriptor and discovery", () => {
     }
   });
 
-  test("switching the CLI default subscription captures a new private scope and clears the old one", async () => {
+  test("switching the CLI default subscription or signing out clears the old scope on reload", async () => {
     const serverId = "e".repeat(64);
     const firstSubscription = "20000000-0000-4000-8000-000000000021";
     const secondSubscription = "20000000-0000-4000-8000-000000000022";
     const { bridge, writer, changes, snapshots } = await startPersistenceBridge(serverId, null);
     const timingPath = pluginStatePath(serverId);
     const markerPath = timingPath.replace(/\.json$/, ".azure-scope");
-    let current = firstSubscription;
+    let current: string | null = firstSubscription;
     let defaultCalls = 0;
     let tokenCalls = 0;
     const run: RunAz = async (command, args) => {
@@ -398,6 +398,7 @@ describe("bridge descriptor and discovery", () => {
       }
       expect(args).toEqual(["account", "show", "--query", "id", "--output", "tsv", "--only-show-errors"]);
       defaultCalls++;
+      if (current === null) throw { stderr: "ERROR: Please run 'az login' to setup account." };
       return `${current}\n`;
     };
     let loop = await createLoop({ options: costOptions(serverId) }, undefined, { run });
@@ -435,6 +436,21 @@ describe("bridge descriptor and discovery", () => {
       expect(bridge.state(3).allocationEpoch).toBe(secondMarker.epoch);
       expect(JSON.stringify(snapshots.at(-1))).not.toContain(firstSubscription);
       expect(JSON.stringify(snapshots.at(-1))).not.toContain(secondSubscription);
+      loop.stop();
+
+      current = null;
+      const callsBeforeSignOut = tokenCalls;
+      const snapshotsBeforeSignOut = snapshots.length;
+      loop = await createLoop({ options: costOptions(serverId) }, undefined, { run });
+      await loop.tick();
+      await waitFor(() => snapshots.length > snapshotsBeforeSignOut);
+      await loop.flush();
+      expect(defaultCalls).toBe(3);
+      expect(tokenCalls).toBe(callsBeforeSignOut);
+      expect(changes.at(-1)).toEqual({ previous: secondMarker.epoch, epoch: null });
+      expect(bridge.state(3).allocationEpoch).toBeNull();
+      expect(snapshots.at(-1)?.providers.find((provider) => provider.kind === "azure-cost"))
+        .toMatchObject({ state: "unconfigured", error: { code: "not_configured" } });
     } finally {
       loop.stop();
       await writer.cleanup();

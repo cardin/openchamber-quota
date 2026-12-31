@@ -897,7 +897,7 @@ export const createLoop = async (
           return errorEntry(AZURE_COST, toProviderError(error));
         }
       };
-    } else {
+    } else if (resolved.kind === "invalid") {
       azureCost = errorEntry(AZURE_COST, toProviderError(resolved.error));
     }
   } catch (error) {
